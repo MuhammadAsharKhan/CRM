@@ -5,8 +5,8 @@ import { Link } from 'react-router'
 import { api, uploadFile, useActivities, useApiMutation, useMe } from '../lib/api'
 import { cx } from '../lib/cx'
 import { fileSize, relativeTime } from '../lib/format'
-import { activityIcon } from '../pages/Overview'
-import { Button, Textarea, useToast } from './ui'
+import { activityIcon } from '../lib/activity'
+import { Button, EmptyState, Textarea, useToast } from './ui'
 import type { Activity, StoredFile } from '../../shared/types'
 
 // The activity feed, note composer and attachments panel shared by contact
@@ -71,7 +71,7 @@ export function NoteComposer({ contactId, dealId }: { contactId?: string; dealId
 
 export function ActivityFeed({ items, showContact }: { items: Activity[]; showContact?: boolean }) {
   const remove = useApiMutation((id: string) => api(`/activities/${id}`, { method: 'DELETE' }), ['contact', 'deal', 'company', 'overview'])
-  if (items.length === 0) return <p className="py-6 text-center text-[13px] text-muted">No activity yet</p>
+  if (items.length === 0) return <EmptyState compact icon={<MessageSquare />} title="No activity yet" description="Notes, calls and emails you log appear here." />
   return (
     <ol className="relative mt-1 flex flex-col">
       <span aria-hidden className="absolute bottom-3 left-[13px] top-3 w-px bg-line" />

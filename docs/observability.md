@@ -14,6 +14,8 @@ Every request gets one id, without exception:
 
 One JSON object per line, written to stdout/stderr (`console.log`/`warn`/`error`), which is what `wrangler tail`, Logpush and `grep` all consume.
 
+Only `/api/*` requests are logged. Static assets and the HTML shell are served constantly and would bury the API traffic; they still return `X-Request-Id`, they just do not get a line each.
+
 ```json
 {"level":"info","event":"request","ts":"2026-11-14T12:26:31.585Z","requestId":"018e293e-...","instanceId":"localhost:5280","appVersion":"0.1.0","method":"GET","path":"/favicon.svg","status":200,"durationMs":2}
 ```

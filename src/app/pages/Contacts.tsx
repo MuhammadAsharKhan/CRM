@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 
 import { ContactForm, statusLabel, statusTone } from '../components/forms'
-import { Avatar, Badge, Button, ConfirmDialog, EmptyState, Input, Menu, PageHeader, Select, Skeleton } from '../components/ui'
+import { Avatar, Badge, Button, ConfirmDialog, EmptyState, ErrorState, Input, Menu, PageHeader, Select, Skeleton } from '../components/ui'
 import { api, useApiMutation, useContacts } from '../lib/api'
 import { cx } from '../lib/cx'
 import { relativeTime } from '../lib/format'
@@ -15,7 +15,7 @@ export function Contacts() {
   const status = params.get('status') ?? ''
   const sort = (params.get('sort') as 'activity' | 'name') ?? 'activity'
   const page = Number(params.get('page') ?? 0)
-  const { data, isLoading, isFetching } = useContacts({ q, status, sort, page })
+  const { data, isLoading, isFetching, error, refetch } = useContacts({ q, status, sort, page })
   const navigate = useNavigate()
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Contact | undefined>()
@@ -145,7 +145,8 @@ export function Contacts() {
             ))}
           </tbody>
         </table>
-        {data && data.items.length === 0 && (
+        {error && <ErrorState error={error} onRetry={() => void refetch()} />}
+        {!error && data && data.items.length === 0 && (
           <EmptyState
             icon={<Users />}
             title={q || status ? 'No contacts match' : 'No contacts yet'}

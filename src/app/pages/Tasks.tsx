@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 
 import { TaskForm } from '../components/forms'
 import { Pagination } from '../components/Pagination'
-import { Badge, Button, Checkbox, EmptyState, PageHeader, Select, Skeleton } from '../components/ui'
+import { Badge, Button, Checkbox, EmptyState, ErrorState, PageHeader, Select, Skeleton } from '../components/ui'
 import { api, useApiMutation, useTasks } from '../lib/api'
 import { cx } from '../lib/cx'
 import { dueLabel } from '../lib/format'
@@ -15,7 +15,7 @@ type Group = { key: string; title: string; items: Task[] }
 export function Tasks() {
   const [status, setStatus] = useState<'all' | 'open' | 'done'>('all')
   const [page, setPage] = useState(0)
-  const { data, isLoading } = useTasks({ status, page })
+  const { data, isLoading, error, refetch } = useTasks({ status, page })
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Task | undefined>()
   const toggle = useApiMutation((input: { id: string; done: boolean }) => api(`/tasks/${input.id}`, { method: 'PATCH', json: { done: input.done } }), ['tasks', 'overview'])
@@ -68,7 +68,13 @@ export function Tasks() {
         </div>
       )}
 
-      {data && items.length === 0 && (
+      {error && (
+        <div className="mt-6 rounded-card border border-line">
+          <ErrorState error={error} onRetry={() => void refetch()} />
+        </div>
+      )}
+
+      {!error && data && items.length === 0 && (
         <EmptyState
           icon={<CheckSquare />}
           title={status === 'done' ? 'Nothing completed yet' : 'No tasks here'}

@@ -290,6 +290,8 @@ Because anyone who can reach the deployment shares the workspace, treat it as an
 - **Server state.** All data comes from `src/app/lib/api.ts`. `api<T>()` prefixes `/api`, sends same-origin credentials, and throws `ApiError` with status/message/code. Mutations run through `useApiMutation(run, invalidates)` which invalidates the listed query keys on success.
 - **Design tokens.** `src/styles.css` defines the palette, radii, shadows and Inter as `@theme` tokens (`bg`, `surface`, `line`, `fg`, `muted`, `accent`, `success`, `warning`, `danger`, `info`). A global rule applies `corner-shape: squircle`; add `round` for true circles.
 - **Primitives.** `components/ui.tsx` holds Button, Input/Field, Badge, Avatar, CompanyMark, Dialog, Drawer, Menu, Toast, Spinner, Skeleton, EmptyState, PageHeader, ConfirmDialog. Reuse them rather than styling ad hoc.
+- **Code splitting.** Every route in `src/app/pages` is a `React.lazy` import behind one `<Suspense>` in `App.tsx`; the shell and `ui.tsx` stay eager. Entry chunk ~474 kB, route chunks 3–61 kB (see report 10). Shared helpers go in `src/app/lib`, never in a page, or the split collapses.
+- **Query states.** Every page and every overview widget renders loading (`Skeleton`/`Spinner`), empty (`EmptyState`, `compact` inside cards) and failure (`ErrorState`) states. `ErrorState` maps 401/403 to “No access”, 404 to a not-found title, anything else to a retryable “Couldn't load this” with a `Try again` button wired to `refetch`. No page may return `null` while a query is pending or failed.
 - **Keyboard.** `Ctrl/⌘ + K` opens the command palette from anywhere in the shell.
 
 ---

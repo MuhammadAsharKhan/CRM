@@ -47,12 +47,16 @@ export const requestContext: MiddlewareHandler<AppContext> = async (c, next) => 
   await next()
 
   const status = c.res?.status ?? 0
+  const path = new URL(c.req.url).pathname
+  // Static assets and HTML shells are not worth a line each; API traffic is.
+  if (!path.startsWith('/api/')) return
+
   log(status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info', 'request', {
     requestId: id,
     instanceId: instanceId(c.env, c.req.url),
     appVersion: APP_VERSION,
     method: c.req.method,
-    path: new URL(c.req.url).pathname,
+    path,
     status,
     durationMs: Date.now() - started,
     userId: c.get('user')?.sub,

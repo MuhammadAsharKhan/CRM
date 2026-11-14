@@ -1,10 +1,10 @@
 import { useState } from 'react'
 
-import { Avatar, Badge, Button, ConfirmDialog, Field, Input, PageHeader, useToast } from '../components/ui'
+import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Field, Input, PageHeader, Skeleton, useToast } from '../components/ui'
 import { api, useApiMutation, useMe } from '../lib/api'
 
 export function Settings() {
-  const { data: me } = useMe()
+  const { data: me, isLoading, error, refetch } = useMe()
   const toast = useToast()
   const [name, setName] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'reset' | 'clear' | null>(null)
@@ -25,7 +25,30 @@ export function Settings() {
     },
   })
 
-  if (!me) return null
+  if (error) {
+    return (
+      <div className="mx-auto max-w-[720px] p-5 sm:p-8">
+        <PageHeader title="Settings" />
+        <div className="mt-8 rounded-card border border-line">
+          <ErrorState error={error} onRetry={() => void refetch()} />
+        </div>
+      </div>
+    )
+  }
+
+  if (isLoading || !me) {
+    return (
+      <div className="mx-auto max-w-[720px] p-5 sm:p-8">
+        <PageHeader title="Settings" />
+        <div className="mt-8 flex flex-col gap-3">
+          <Skeleton className="h-[76px] rounded-card" />
+          <Skeleton className="h-[104px] rounded-card" />
+          <Skeleton className="h-[140px] rounded-card" />
+        </div>
+      </div>
+    )
+  }
+
   const value = name ?? me.workspace.name
 
   return (

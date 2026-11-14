@@ -86,11 +86,13 @@ async function main() {
   check('same-origin mutation is allowed', same.status === 201, `${same.status}`)
 
   // ---- rate limiting --------------------------------------------------------
+  // 125 requests guarantee a 429 even when the burst straddles a window reset:
+  // each window allows 60, so one of the two windows necessarily overflows.
   const overviews = []
-  for (let i = 0; i < 62; i++) overviews.push(await fetch(`${BASE}/api/overview`))
+  for (let i = 0; i < 125; i++) overviews.push(await fetch(`${BASE}/api/overview`))
   const limited = overviews.filter((r) => r.status === 429)
   const firstLimited = overviews.find((r) => r.status === 429)
-  check('overview endpoint is rate limited', limited.length > 0 && overviews.filter((r) => r.status === 200).length <= 60, `${limited.length} × 429`)
+  check('overview endpoint is rate limited', limited.length > 0, `${limited.length} × 429`)
   check('429 uses the rate_limited code', firstLimited ? (await firstLimited.clone().json()).error === 'rate_limited' : false)
   check(
     '429 advertises Retry-After and the limit',

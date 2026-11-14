@@ -20,7 +20,7 @@ import { Link, useSearchParams } from 'react-router'
 import { DealForm } from '../components/forms'
 import { Pagination } from '../components/Pagination'
 import { ActivityTimeline, FilesPanel, NoteComposer } from '../components/records'
-import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, Drawer, EmptyState, PageHeader, Skeleton, useToast } from '../components/ui'
+import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, Drawer, EmptyState, ErrorState, PageHeader, Skeleton, Spinner, useToast } from '../components/ui'
 import { ApiError, api, fetchStageSlice, useApiMutation, useDeal, useDealsBoard, useDealsList } from '../lib/api'
 import { cx } from '../lib/cx'
 import { money, moneyCompact, shortDate } from '../lib/format'
@@ -77,6 +77,8 @@ export function Deals() {
   }
 
   const isLoading = view === 'board' ? board.isLoading : list.isLoading
+  const failure = view === 'board' ? board.error : list.error
+  const retry = () => void (view === 'board' ? board.refetch() : list.refetch())
 
   return (
     <div className="flex h-full flex-col">
@@ -122,7 +124,13 @@ export function Deals() {
         />
       </div>
 
-      {isLoading ? (
+      {failure ? (
+        <div className="mx-auto mt-6 w-full max-w-[1400px] px-5 sm:px-8">
+          <div className="rounded-card border border-line">
+            <ErrorState error={failure} onRetry={retry} />
+          </div>
+        </div>
+      ) : isLoading ? (
         <div className="mx-auto mt-6 grid w-full max-w-[1400px] grid-cols-6 gap-3 px-5 sm:px-8">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-[300px] rounded-card" />
@@ -348,6 +356,7 @@ function Column({
             <SortableCard key={d.id} deal={d} onOpen={() => onOpen(d.id)} />
           ))}
         </SortableContext>
+        {deals.length === 0 && !hasMore && <p className="px-2 py-3 text-center text-[12px] text-faint">No deals</p>}
         {hasMore && (
           <button
             type="button"
@@ -450,7 +459,7 @@ function ListView({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => vo
 // Drawer
 
 function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void }) {
-  const { data } = useDeal(id)
+  const { data, error, refetch } = useDeal(id)
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const setStage = useApiMutation((stage: DealStage) => api(`/deals/${id}`, { method: 'PATCH', json: { stage } }), ['deals-board', 'deals-list', 'deal', 'overview', 'contact', 'company'])
@@ -485,7 +494,15 @@ function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void })
           )
         }
       >
-        {deal && (
+        {error ? (
+          <div className="p-4">
+            <ErrorState error={error} onRetry={() => void refetch()} notFoundTitle="Deal not found" />
+          </div>
+        ) : !deal && id ? (
+          <div className="grid place-items-center p-10">
+            <Spinner />
+          </div>
+        ) : deal && (
           <div className="flex flex-col gap-6 p-5">
             <div>
               <h2 className="text-[20px] font-semibold tracking-tight">{deal.title}</h2>

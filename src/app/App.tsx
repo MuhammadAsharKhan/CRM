@@ -1,19 +1,23 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Database } from 'lucide-react'
+import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 
 import { Shell } from './components/Shell'
 import { Spinner, ToastProvider } from './components/ui'
 import { useMe } from './lib/api'
-import { Companies } from './pages/Companies'
-import { CompanyDetail } from './pages/CompanyDetail'
-import { ContactDetail } from './pages/ContactDetail'
-import { Contacts } from './pages/Contacts'
-import { Deals } from './pages/Deals'
-import { Overview } from './pages/Overview'
-import { SearchResults } from './pages/SearchResults'
-import { Settings } from './pages/Settings'
-import { Tasks } from './pages/Tasks'
+
+// Each route is its own chunk: the shell and the gate stay small, and the board
+// (drag-and-drop), the charts and the forms only load when a page needs them.
+const Overview = lazy(() => import('./pages/Overview').then((m) => ({ default: m.Overview })))
+const Contacts = lazy(() => import('./pages/Contacts').then((m) => ({ default: m.Contacts })))
+const ContactDetail = lazy(() => import('./pages/ContactDetail').then((m) => ({ default: m.ContactDetail })))
+const Companies = lazy(() => import('./pages/Companies').then((m) => ({ default: m.Companies })))
+const CompanyDetail = lazy(() => import('./pages/CompanyDetail').then((m) => ({ default: m.CompanyDetail })))
+const Deals = lazy(() => import('./pages/Deals').then((m) => ({ default: m.Deals })))
+const Tasks = lazy(() => import('./pages/Tasks').then((m) => ({ default: m.Tasks })))
+const SearchResults = lazy(() => import('./pages/SearchResults').then((m) => ({ default: m.SearchResults })))
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 15_000 } },
@@ -37,6 +41,14 @@ function SetupNeeded({ message }: { message: string }) {
   )
 }
 
+function RouteFallback() {
+  return (
+    <div className="grid h-full min-h-[240px] place-items-center" role="status" aria-label="Loading page">
+      <Spinner />
+    </div>
+  )
+}
+
 function Gate() {
   const me = useMe()
   if (me.isLoading) {
@@ -48,20 +60,22 @@ function Gate() {
   }
   if (me.error) return <SetupNeeded message={me.error.message} />
   return (
-    <Routes>
-      <Route element={<Shell />}>
-        <Route index element={<Overview />} />
-        <Route path="contacts" element={<Contacts />} />
-        <Route path="contacts/:id" element={<ContactDetail />} />
-        <Route path="companies" element={<Companies />} />
-        <Route path="companies/:id" element={<CompanyDetail />} />
-        <Route path="deals" element={<Deals />} />
-        <Route path="tasks" element={<Tasks />} />
-        <Route path="search" element={<SearchResults />} />
-        <Route path="settings" element={<Settings />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
+        <Route element={<Shell />}>
+          <Route index element={<Overview />} />
+          <Route path="contacts" element={<Contacts />} />
+          <Route path="contacts/:id" element={<ContactDetail />} />
+          <Route path="companies" element={<Companies />} />
+          <Route path="companies/:id" element={<CompanyDetail />} />
+          <Route path="deals" element={<Deals />} />
+          <Route path="tasks" element={<Tasks />} />
+          <Route path="search" element={<SearchResults />} />
+          <Route path="settings" element={<Settings />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </Suspense>
   )
 }
 

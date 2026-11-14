@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router'
 
 import { CompanyForm } from '../components/forms'
 import { Pagination } from '../components/Pagination'
-import { Button, CompanyMark, EmptyState, Input, PageHeader, Select, Skeleton } from '../components/ui'
+import { Button, CompanyMark, EmptyState, ErrorState, Input, PageHeader, Select, Skeleton } from '../components/ui'
 import { useCompanies } from '../lib/api'
 import { moneyCompact } from '../lib/format'
 
@@ -12,7 +12,7 @@ export function Companies() {
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<'name' | 'recent'>('name')
   const [page, setPage] = useState(0)
-  const { data, isLoading } = useCompanies({ q, sort, page })
+  const { data, isLoading, error, refetch } = useCompanies({ q, sort, page })
   const [creating, setCreating] = useState(false)
   const navigate = useNavigate()
 
@@ -87,7 +87,12 @@ export function Companies() {
           </Link>
         ))}
       </div>
-      {data && data.items.length === 0 && (
+      {error && (
+        <div className="mt-4 rounded-card border border-line">
+          <ErrorState error={error} onRetry={() => void refetch()} />
+        </div>
+      )}
+      {!error && data && data.items.length === 0 && (
         <EmptyState
           icon={<Building2 />}
           title={q ? 'No companies match' : 'No companies yet'}

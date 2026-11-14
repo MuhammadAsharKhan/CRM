@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 
 import { ContactForm, DealForm, TaskForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline, FilesPanel, NoteComposer } from '../components/records'
-import { Avatar, Badge, Button, ConfirmDialog, Spinner, useToast } from '../components/ui'
+import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Spinner, useToast } from '../components/ui'
 import { api, uploadAvatar, useApiMutation, useContact, useMe } from '../lib/api'
 import { longDate, money, relativeTime } from '../lib/format'
 import { DEAL_STAGES } from '../../shared/types'
@@ -13,7 +13,7 @@ export function ContactDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const toast = useToast()
-  const { data, isLoading } = useContact(id)
+  const { data, isLoading, error, refetch } = useContact(id)
   const { data: me } = useMe()
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -32,6 +32,15 @@ export function ContactDetail() {
     },
   })
 
+  if (error) {
+    return (
+      <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
+        <div className="rounded-card border border-line">
+          <ErrorState error={error} onRetry={() => void refetch()} notFoundTitle="Contact not found" />
+        </div>
+      </div>
+    )
+  }
   if (isLoading || !data) {
     return (
       <div className="grid h-full place-items-center">

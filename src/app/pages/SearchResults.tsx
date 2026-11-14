@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
 import { Pagination } from '../components/Pagination'
-import { Avatar, CompanyMark, EmptyState, Input, PageHeader, Skeleton } from '../components/ui'
+import { Avatar, CompanyMark, EmptyState, ErrorState, Input, PageHeader, Skeleton } from '../components/ui'
 import { useSearchAll, type SearchType } from '../lib/api'
 import { moneyCompact } from '../lib/format'
 import { DEAL_STAGES } from '../../shared/types'
@@ -21,7 +21,7 @@ export function SearchResults() {
   const type = (params.get('type') as SearchType) ?? 'contacts'
   const page = Number(params.get('page') ?? 0)
   const [draft, setDraft] = useState(q)
-  const { data, isLoading } = useSearchAll(type, q, page)
+  const { data, isLoading, error, refetch } = useSearchAll(type, q, page)
 
   function update(next: Record<string, string | undefined>) {
     const merged = new URLSearchParams(params)
@@ -93,7 +93,8 @@ export function SearchResults() {
             {type === 'deals' && <span className="text-[13px] tabular-nums text-muted">{moneyCompact(hit.value ?? 0)}</span>}
           </button>
         ))}
-        {data && data.items.length === 0 && (
+        {error && <ErrorState error={error} onRetry={() => void refetch()} />}
+        {!error && data && data.items.length === 0 && (
           <EmptyState icon={<Search />} title="No matches" description={q ? 'Try a different term.' : 'Type something to search.'} />
         )}
       </div>

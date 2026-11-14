@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 
 import { CompanyForm, ContactForm, DealForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline } from '../components/records'
-import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, Spinner } from '../components/ui'
+import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, ErrorState, Spinner } from '../components/ui'
 import { api, useApiMutation, useCompany } from '../lib/api'
 import { money, relativeTime } from '../lib/format'
 import { DEAL_STAGES } from '../../shared/types'
@@ -12,7 +12,7 @@ import { DEAL_STAGES } from '../../shared/types'
 export function CompanyDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { data, isLoading } = useCompany(id)
+  const { data, isLoading, error, refetch } = useCompany(id)
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [newContact, setNewContact] = useState(false)
@@ -21,6 +21,15 @@ export function CompanyDetail() {
     onSuccess: () => navigate('/companies'),
   })
 
+  if (error) {
+    return (
+      <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
+        <div className="rounded-card border border-line">
+          <ErrorState error={error} onRetry={() => void refetch()} notFoundTitle="Company not found" />
+        </div>
+      </div>
+    )
+  }
   if (isLoading || !data) {
     return (
       <div className="grid h-full place-items-center">

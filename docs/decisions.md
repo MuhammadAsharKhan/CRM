@@ -186,3 +186,22 @@ Format: decision, options considered, reason, date.
 - Redaction is regex-based and runs before emission; it removes emails, credentials and opaque blobs, but a secret in an unexpected shape could still pass. Nothing logs request bodies or file contents.
 - The client intake is rate limited by the shared `mutate` bucket and stores nothing in D1 — reports are fire-and-forget, so there is no history beyond the log sink.
 - A 5xx now emits two lines (`request` at error level and `error_report`); that duplication is deliberate so a provider that only ingests `error_report` still sees failures.
+- Only `/api/*` requests produce a `request` line. Static assets and the HTML shell are skipped: they are served by the edge, are not interesting per request, and drowned the API traffic. Every response still carries `X-Request-Id`.
+
+## D-011 — Route-level code splitting and one state component per query
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 9
+
+**Decision.** Every page in `src/app/pages` is a `React.lazy` import behind a single `<Suspense>` in `App.tsx`; the shell, the gate and the UI primitives stay eager. Failed reads render `ErrorState`, which derives its message from the HTTP status (401/403 no access, 404 not found, otherwise retryable) and offers `refetch`. Loading uses the existing `Skeleton`/`Spinner`; empty uses `EmptyState` (with a `compact` variant for widgets).
+
+**Options.**
+
+1. Vendor splitting only (react, react-query in separate chunks) — smaller entry, but the deals board's dnd-kit and the forms still load on the overview.
+2. A router with per-route loaders (TanStack Router) — better data/loading coupling, but a router migration is out of scope for this step.
+3. Route-level `React.lazy` (**chosen**) — no new dependency, one line per route, and the entry chunk drops below the 500 kB warning threshold.
+
+**Consequences.**
+- Navigation now costs one chunk request per first visit to a route (cached afterwards by the browser and the asset layer). In dev these are separate module requests; in the build they are hashed chunks.
+- A shared module imported by both a page and a component (like the activity icon map) collapses the split, so shared presentation helpers belong in `lib/`, not in a page.
+- `ErrorState` is status-driven, not role-driven: no-permission rendering exists and is reachable only once accounts and roles arrive.
+- Nothing retries automatically on error; the user gets an explicit button, which keeps a broken endpoint from spinning.

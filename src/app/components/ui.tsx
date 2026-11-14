@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronDown, Loader2, X } from 'lucide-react'
+import { ChevronDown, CloudOff, Loader2, Lock, RotateCcw, SearchX, X } from 'lucide-react'
 import {
   createContext,
   useCallback,
@@ -176,13 +176,69 @@ export function Skeleton({ className }: { className?: string }) {
   return <div className={cx('animate-pulse rounded-tile bg-raised/70', className)} />
 }
 
-export function EmptyState({ icon, title, description, action }: { icon?: ReactNode; title: string; description?: string; action?: ReactNode }) {
+export function EmptyState({
+  icon,
+  title,
+  description,
+  action,
+  compact = false,
+}: {
+  icon?: ReactNode
+  title: string
+  description?: string
+  action?: ReactNode
+  compact?: boolean
+}) {
   return (
-    <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-      {icon && <div className="mb-4 grid size-12 place-items-center rounded-card bg-surface-2 text-muted [&_svg]:size-5">{icon}</div>}
-      <p className="text-[15px] font-medium">{title}</p>
-      {description && <p className="mt-1 max-w-sm text-[13.5px] text-muted">{description}</p>}
-      {action && <div className="mt-5">{action}</div>}
+    <div className={cx('flex flex-col items-center justify-center text-center', compact ? 'px-4 py-8' : 'px-6 py-16')}>
+      {icon && (
+        <div className={cx('grid place-items-center rounded-card bg-surface-2 text-muted [&_svg]:size-5', compact ? 'mb-3 size-9' : 'mb-4 size-12')}>{icon}</div>
+      )}
+      <p className={cx('font-medium', compact ? 'text-[13.5px]' : 'text-[15px]')}>{title}</p>
+      {description && <p className={cx('mt-1 max-w-sm text-muted', compact ? 'text-[12.5px]' : 'text-[13.5px]')}>{description}</p>}
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  )
+}
+
+/**
+ * One rendering for every failed read. The status decides the message: a 401/403
+ * is a permission problem, a 404 means the record is gone, anything else is a
+ * transient failure the user can retry.
+ */
+export function ErrorState({
+  error,
+  onRetry,
+  compact = false,
+  notFoundTitle = 'Not found',
+}: {
+  error: unknown
+  onRetry?: () => void
+  compact?: boolean
+  notFoundTitle?: string
+}) {
+  const status = (error as { status?: number } | null | undefined)?.status
+  const message = error instanceof Error ? error.message : 'Something went wrong.'
+  const forbidden = status === 401 || status === 403
+  const missing = status === 404
+
+  return (
+    <div className={cx('flex flex-col items-center justify-center text-center', compact ? 'px-4 py-8' : 'px-6 py-16')}>
+      <div className={cx('grid place-items-center rounded-card text-muted', compact ? 'mb-3 size-9' : 'mb-4 size-12', forbidden ? 'bg-warning/10 text-warning' : 'bg-surface-2')}>
+        {forbidden ? <Lock className={compact ? 'size-4' : 'size-5'} /> : missing ? <SearchX className={compact ? 'size-4' : 'size-5'} /> : <CloudOff className={compact ? 'size-4' : 'size-5'} />}
+      </div>
+      <p className={cx('font-medium', compact ? 'text-[13.5px]' : 'text-[15px]')}>
+        {forbidden ? 'No access' : missing ? notFoundTitle : "Couldn't load this"}
+      </p>
+      <p className={cx('mt-1 max-w-sm text-muted', compact ? 'text-[12.5px]' : 'text-[13.5px]')}>
+        {forbidden ? 'You do not have permission to see this. Ask the workspace owner for access.' : missing ? 'It may have been deleted, or the link is wrong.' : message}
+      </p>
+      {onRetry && !forbidden && (
+        <Button size="sm" className="mt-4" onClick={onRetry}>
+          <RotateCcw />
+          Try again
+        </Button>
+      )}
     </div>
   )
 }
