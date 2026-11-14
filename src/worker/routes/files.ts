@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { fail } from '../http'
 import { isImageMime, sniffMime } from '../file-type'
 import { privateJson } from '../auth'
+import { forbidRecord } from '../permissions'
 import { id, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 
@@ -92,8 +93,13 @@ files.delete('/:id', async (c) => {
   const bucket = requireBucket(c.env.FILES)
   const db = c.get('db')
   const owner = c.get('user').sub
-  const row = await db.prepare(`SELECT key FROM files WHERE owner_sub = ? AND id = ?`).bind(owner, c.req.param('id')).first<{ key: string }>()
+  const row = await db
+    .prepare(`SELECT key, uploaded_by FROM files WHERE owner_sub = ? AND id = ?`)
+    .bind(owner, c.req.param('id'))
+    .first<{ key: string; uploaded_by: string | null }>()
   if (!row) return fail(c, 'not_found', 'Not found.', 404)
+  const denied = forbidRecord(c, 'delete', row)
+  if (denied) return denied
   await db.prepare(`DELETE FROM files WHERE owner_sub = ? AND id = ?`).bind(owner, c.req.param('id')).run()
   await bucket.delete(row.key)
   return privateJson(c, { ok: true })

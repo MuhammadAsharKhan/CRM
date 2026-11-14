@@ -41,8 +41,9 @@ export function d1FromSqlite(file = ':memory:') {
     sqlite,
     prepare: (sql) => statement(sqlite, sql),
     async batch(statements) {
+      // D1 returns one `{ results }` per statement, and routes read that shape.
       const results = []
-      for (const entry of statements) results.push(await entry.run())
+      for (const entry of statements) results.push(await entry.all())
       return results
     },
     async exec(sql) {

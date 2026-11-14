@@ -13,6 +13,7 @@ import { files } from './routes/files'
 import { tasks } from './routes/tasks'
 import { telemetry } from './routes/telemetry'
 import { workspace } from './routes/workspace'
+import { requirePermission } from './permissions'
 import { rateLimit, securityHeaders } from './security'
 import { requireWorkspace } from './tenancy'
 
@@ -30,8 +31,9 @@ app.get('/api/health', async (c) => {
 })
 
 const api = new Hono<AppContext>()
-// Identity → schema → workspace. Everything below runs inside a resolved workspace.
-api.use('*', requireUser, requireDb, requireWorkspace, rateLimit)
+// Identity → schema → workspace → permission. Everything below runs inside a
+// resolved workspace with a role the matrix has already checked.
+api.use('*', requireUser, requireDb, requireWorkspace, requirePermission, rateLimit)
 api.route('/', workspace)
 api.route('/contacts', contacts)
 api.route('/companies', companies)

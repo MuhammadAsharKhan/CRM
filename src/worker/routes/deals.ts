@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { forbidRecord } from '../permissions'
 import { ACTIVITY_SELECT, id, mapActivity, mapDeal, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 import { DEAL_STAGES } from '../../shared/types'
@@ -391,6 +392,14 @@ deals.delete('/:id', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const dealId = c.req.param('id')
+  const existing = await db
+    .prepare(`SELECT created_by, assignee_id FROM deals WHERE owner_sub = ? AND id = ?`)
+    .bind(owner, dealId)
+    .first<{ created_by: string | null; assignee_id: string | null }>()
+  if (existing) {
+    const denied = forbidRecord(c, 'delete', existing)
+    if (denied) return denied
+  }
   const keys = await db.prepare(`SELECT key FROM files WHERE owner_sub = ? AND deal_id = ?`).bind(owner, dealId).all<{ key: string }>()
   await db.batch([
     db.prepare(`DELETE FROM files WHERE owner_sub = ? AND deal_id = ?`).bind(owner, dealId),

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { forbidRecord } from '../permissions'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapCompany, mapContact, mapDeal, now } from '../db'
 import type { AppContext } from '../env'
 import { readPaging } from '../../shared/pagination'
@@ -134,6 +135,14 @@ companies.delete('/:id', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const companyId = c.req.param('id')
+  const existing = await db
+    .prepare(`SELECT created_by, assignee_id FROM companies WHERE owner_sub = ? AND id = ?`)
+    .bind(owner, companyId)
+    .first<{ created_by: string | null; assignee_id: string | null }>()
+  if (existing) {
+    const denied = forbidRecord(c, 'delete', existing)
+    if (denied) return denied
+  }
   await db.batch([
     db.prepare(`UPDATE contacts SET company_id = NULL WHERE owner_sub = ? AND company_id = ?`).bind(owner, companyId),
     db.prepare(`UPDATE deals SET company_id = NULL WHERE owner_sub = ? AND company_id = ?`).bind(owner, companyId),

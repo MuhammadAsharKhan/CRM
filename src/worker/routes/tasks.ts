@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { forbidRecord } from '../permissions'
 import { TASK_SELECT, id, mapTask, now } from '../db'
 import type { AppContext } from '../env'
 import { readPaging } from '../../shared/pagination'
@@ -126,6 +127,17 @@ tasks.patch('/:id', async (c) => {
 })
 
 tasks.delete('/:id', async (c) => {
-  await c.get('db').prepare(`DELETE FROM tasks WHERE owner_sub = ? AND id = ?`).bind(c.get('user').sub, c.req.param('id')).run()
+  const db = c.get('db')
+  const owner = c.get('user').sub
+  const taskId = c.req.param('id')
+  const existing = await db
+    .prepare(`SELECT created_by, assignee_id FROM tasks WHERE owner_sub = ? AND id = ?`)
+    .bind(owner, taskId)
+    .first<{ created_by: string | null; assignee_id: string | null }>()
+  if (existing) {
+    const denied = forbidRecord(c, 'delete', existing)
+    if (denied) return denied
+  }
+  await db.prepare(`DELETE FROM tasks WHERE owner_sub = ? AND id = ?`).bind(owner, taskId).run()
   return privateJson(c, { ok: true })
 })

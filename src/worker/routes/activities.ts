@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { forbidRecord } from '../permissions'
 import { ACTIVITY_SELECT, id, mapActivity, now } from '../db'
 import type { AppContext } from '../env'
 import { readPaging } from '../../shared/pagination'
@@ -93,6 +94,17 @@ activities.post('/', async (c) => {
 })
 
 activities.delete('/:id', async (c) => {
-  await c.get('db').prepare(`DELETE FROM activities WHERE owner_sub = ? AND id = ?`).bind(c.get('user').sub, c.req.param('id')).run()
+  const db = c.get('db')
+  const owner = c.get('user').sub
+  const activityId = c.req.param('id')
+  const existing = await db
+    .prepare(`SELECT actor_id FROM activities WHERE owner_sub = ? AND id = ?`)
+    .bind(owner, activityId)
+    .first<{ actor_id: string | null }>()
+  if (existing) {
+    const denied = forbidRecord(c, 'delete', existing)
+    if (denied) return denied
+  }
+  await db.prepare(`DELETE FROM activities WHERE owner_sub = ? AND id = ?`).bind(owner, activityId).run()
   return privateJson(c, { ok: true })
 })

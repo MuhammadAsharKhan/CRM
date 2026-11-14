@@ -272,3 +272,15 @@ Four product questions were left open by the design and are now settled:
 5. **Deactivation is immediate.** A `users.status = 'deactivated'` row fails resolution with `403 access_revoked` before any route runs. Deactivated memberships are simply not selected.
 
 **Consequences.** The loopback adapter keeps the current single-user product working while the OIDC adapter is written; the `Me` payload grows `workspace.id` and `workspace.role`; Step 4 can replace `owner_sub` predicates with `workspace_id` without another data migration.
+
+## D-016 — Permissions are enforced in one module, not in the UI
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 2, Step 4
+
+1. **One matrix, one middleware.** `src/worker/permissions.ts` transcribes the design's §5 matrix as `can(role, action)`; `requirePermission` is mounted once and derives the action from the HTTP method. Route handlers never re-implement role checks.
+2. **Ownership narrows members, never owners/admin.** `can()` accepts `{ isSelf, isAssigned }` and returns the stricter answer only when ownership is supplied, so collection checks ("may this role delete at all?") and record checks ("may this person delete this row?") share one function. `ownershipOf` treats `created_by`, `uploaded_by` and `actor_id` as creation.
+3. **Deletes answer 403, not 404, inside a workspace.** A member attempting someone else's record gets `403 forbidden` and the row is untouched; the record is not hidden from them (visibility is a read concern, Step 5).
+4. **Destructive actions stay with the owner.** Reset/clear-data are gated by `destructive`, which only `owner` holds — an admin cannot wipe a workspace.
+5. **Permissions are tested in-process.** `tests/support/worker.mjs` bundles the real Worker and runs it against a SQLite shim, so roles can be switched in the database and both the HTTP answer and the stored row are asserted. A pure matrix test covers all 40 role/action pairs.
+
+**Consequences.** Adding a role or an action is a one-line matrix change plus its tests. `assign`, `export`, `manage_members` and `manage_audit` are decided by the matrix but have no routes yet (Steps 5–7); until then they are only reachable through `can()`.

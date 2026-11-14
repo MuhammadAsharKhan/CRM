@@ -5,6 +5,7 @@ import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, TASK_SELECT, mapActivity, mapTask, now } from '../db'
 import type { AppContext } from '../env'
 import { clearWorkspace, seedWorkspace } from '../seed'
+import { forbidUnless } from '../permissions'
 import { renameWorkspace } from '../tenancy'
 import type { DealStage, Me, Overview } from '../../shared/types'
 import { parseWorkspaceName } from '../../shared/schemas'
@@ -35,6 +36,8 @@ workspace.patch('/workspace', async (c) => {
 })
 
 workspace.post('/workspace/reset', async (c) => {
+  const denied = forbidUnless(c, 'destructive')
+  if (denied) return denied
   const db = c.get('db')
   const ws = c.get('workspace')
   const owner = c.get('identity').userId
@@ -44,6 +47,8 @@ workspace.post('/workspace/reset', async (c) => {
 })
 
 workspace.delete('/workspace/data', async (c) => {
+  const denied = forbidUnless(c, 'destructive')
+  if (denied) return denied
   await clearWorkspace(c.get('db'), c.get('identity').userId, c.get('workspace').id)
   return privateJson(c, { ok: true })
 })

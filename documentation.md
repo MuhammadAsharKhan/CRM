@@ -271,6 +271,8 @@ Every failure returns one envelope, never cached:
 | `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
 | `503` | `database_missing`, `storage_missing`, `migration_required` | Setup/migration problem; the app renders the setup screen |
 
+**Permissions.** `src/worker/permissions.ts` holds the role matrix from `docs/multiuser-design.md` §5 and is mounted as `requirePermission` in front of every API route: the HTTP method picks the action (GET/HEAD view, POST create, PATCH/PUT update, DELETE delete) and the resolved workspace's role decides. Members may update and delete only records they created or are assigned to (`forbidRecord` in each delete handler, reading `created_by`/`actor_id`/`uploaded_by` and `assignee_id`); viewers are read-only; `POST /api/workspace/reset` and `DELETE /api/workspace/data` additionally require `destructive`, i.e. the owner.
+
 **Validation** lives in `src/shared/schemas.ts` and is used by the Worker and the forms. Only whitelisted fields are read, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
 
 **Idempotency.** `POST /api/contacts`, `/companies`, `/deals`, `/tasks` and `/activities` accept an `Idempotency-Key` header (8–128 chars, `A-Za-z0-9._:-`). A replay returns the original status and body with `Idempotency-Replayed: true`; a duplicate that arrives while the first is still running gets `409 idempotency_conflict`. Keys are scoped per owner and expire after 24 h.
@@ -348,7 +350,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 64 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 75 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -367,6 +369,8 @@ npm run test:unit # migrations only, no server
 | `tests/migration-legacy.test.mjs` | seeds a pre-migration (`owner_sub`) database, snapshots it, applies 0006/0007, runs the verifier (must pass), then forces a NULL `workspace_id` and expects it to fail |
 | `tests/tenancy.test.mjs` | provisioning creates user + workspace + owner membership, the seed path leaves no row unowned, provisioning is idempotent, upgraded workspaces are adopted without reseeding, deactivated users are refused |
 | `tests/workspace.test.mjs` | `/me` reports the resolved workspace and role; `X-Workspace-Id` and query hints cannot change scope |
+| `tests/permissions.test.mjs` | the full 4 × 10 role/action matrix, ownership rules, `uploaded_by`/`actor_id` ownership, `assigned` visibility |
+| `tests/ownership.test.mjs` | the real Worker run in-process (bundled + SQLite shim): one of every record type lands with a workspace and attribution, member deletes only own/assigned, viewer read-only, owner-only destructive actions |
 
 Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.
 
