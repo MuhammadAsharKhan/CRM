@@ -82,9 +82,24 @@ companies.post('/', async (c) => {
     const t = now()
     await db
       .prepare(
-        `INSERT INTO companies (id, owner_sub, name, domain, industry, size, location, hue, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO companies (id, owner_sub, workspace_id, name, domain, industry, size, location, hue, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(companyId, owner, name, domain, body.industry ?? null, body.size ?? 'Unknown', body.location ?? null, hueFor(name), t, t)
+      .bind(
+        companyId,
+        owner,
+        c.get('workspace').id,
+        name,
+        domain,
+        body.industry ?? null,
+        body.size ?? 'Unknown',
+        body.location ?? null,
+        hueFor(name),
+        owner,
+        owner,
+        t,
+        t,
+      )
       .run()
     const row = await db.prepare(`${COMPANY_SELECT} WHERE co.owner_sub = ? AND co.id = ?`).bind(owner, companyId).first()
     return { status: 201, body: { company: mapCompany(row as Record<string, unknown>) } }

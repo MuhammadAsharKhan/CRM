@@ -10,10 +10,16 @@
  * post-migration shape (workspace_id) and compares, per workspace, every count
  * and dashboard total against the baseline. Any mismatch, NULL workspace_id,
  * cross-workspace link or missing owner membership fails the command.
+ *
+ * Each check is one SQL statement (subselects) and one wrangler call, so a full
+ * run stays cheap enough to do before every staged migration.
+ *
+ * Pass --persist-to <dir> for an isolated local state directory and
+ * --report-dir <dir> to keep reports out of docs/reports/verification (tests).
  */
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -26,12 +32,16 @@ const flag = (name) => {
 }
 const remote = args.includes('--remote')
 const target = remote ? '--remote' : '--local'
+const persistTo = flag('--persist-to')
+const reportDir = flag('--report-dir') ?? join('docs', 'reports', 'verification')
+const resolvePath = (path) => (isAbsolute(path) ? path : join(root, path))
 
 function query(sql) {
-  const result = spawnSync(process.execPath, [wrangler, 'd1', 'execute', 'crm', target, '--json', '--command', sql], {
-    cwd: root,
-    encoding: 'utf8',
-  })
+  const result = spawnSync(
+    process.execPath,
+    [wrangler, 'd1', 'execute', 'crm', target, ...(persistTo ? ['--persist-to', persistTo] : []), '--json', '--command', sql],
+    { cwd: root, encoding: 'utf8' },
+  )
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
   if (result.status !== 0) throw new Error(`query failed: ${sql.slice(0, 80)}\n${output.slice(0, 800)}`)
   const start = output.indexOf('[')
@@ -39,48 +49,55 @@ function query(sql) {
   return JSON.parse(output.slice(start))[0].results ?? []
 }
 
-const now = Date.now()
-const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime()
 const endOfToday = new Date().setHours(23, 59, 59, 999)
+const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime()
 const num = (value) => Number(value ?? 0)
+const quote = (value) => `'${String(value).replace(/'/g, "''")}'`
 
 const TABLES = ['companies', 'contacts', 'deals', 'activities', 'tasks', 'files']
+const METRIC_KEYS = ['companies', 'contacts', 'deals', 'activities', 'tasks', 'files', 'pipeline', 'openDeals', 'wonThisMonth', 'tasksDue']
 
+/** Every per-workspace metric in one statement. */
 function metrics(column, key) {
-  const where = `${column} = '${String(key).replace(/'/g, "''")}'`
-  const deals = query(
-    `SELECT COUNT(*) AS n,
-            COALESCE(SUM(CASE WHEN stage NOT IN ('won','lost') THEN 1 ELSE 0 END), 0) AS open_deals,
-            COALESCE(SUM(CASE WHEN stage NOT IN ('won','lost') THEN value ELSE 0 END), 0) AS pipeline,
-            COALESCE(SUM(CASE WHEN stage = 'won' AND updated_at >= ${monthStart} THEN value ELSE 0 END), 0) AS won_month
-     FROM deals WHERE ${where}`,
-  )[0] ?? {}
+  const where = `${column} = ${quote(key)}`
+  const row =
+    query(`
+      SELECT
+        (SELECT COUNT(*) FROM companies WHERE ${where}) AS companies,
+        (SELECT COUNT(*) FROM contacts WHERE ${where}) AS contacts,
+        (SELECT COUNT(*) FROM deals WHERE ${where}) AS deals,
+        (SELECT COUNT(*) FROM activities WHERE ${where}) AS activities,
+        (SELECT COUNT(*) FROM tasks WHERE ${where}) AS tasks,
+        (SELECT COUNT(*) FROM files WHERE ${where}) AS files,
+        (SELECT COALESCE(SUM(value), 0) FROM deals WHERE ${where} AND stage NOT IN ('won','lost')) AS pipeline,
+        (SELECT COUNT(*) FROM deals WHERE ${where} AND stage NOT IN ('won','lost')) AS open_deals,
+        (SELECT COALESCE(SUM(value), 0) FROM deals WHERE ${where} AND stage = 'won' AND updated_at >= ${monthStart}) AS won_month,
+        (SELECT COUNT(*) FROM tasks WHERE ${where} AND done_at IS NULL AND due_at IS NOT NULL AND due_at <= ${endOfToday}) AS tasks_due
+    `)[0] ?? {}
   return {
-    companies: num(query(`SELECT COUNT(*) AS n FROM companies WHERE ${where}`)[0]?.n),
-    contacts: num(query(`SELECT COUNT(*) AS n FROM contacts WHERE ${where}`)[0]?.n),
-    deals: num(deals.n),
-    activities: num(query(`SELECT COUNT(*) AS n FROM activities WHERE ${where}`)[0]?.n),
-    tasks: num(query(`SELECT COUNT(*) AS n FROM tasks WHERE ${where}`)[0]?.n),
-    files: num(query(`SELECT COUNT(*) AS n FROM files WHERE ${where}`)[0]?.n),
-    pipeline: num(deals.pipeline),
-    openDeals: num(deals.open_deals),
-    wonThisMonth: num(deals.won_month),
-    tasksDue: num(
-      query(`SELECT COUNT(*) AS n FROM tasks WHERE ${where} AND done_at IS NULL AND due_at IS NOT NULL AND due_at <= ${endOfToday}`)[0]?.n,
-    ),
+    companies: num(row.companies),
+    contacts: num(row.contacts),
+    deals: num(row.deals),
+    activities: num(row.activities),
+    tasks: num(row.tasks),
+    files: num(row.files),
+    pipeline: num(row.pipeline),
+    openDeals: num(row.open_deals),
+    wonThisMonth: num(row.won_month),
+    tasksDue: num(row.tasks_due),
   }
 }
 
 function snapshot(outPath) {
   const owners = query('SELECT owner_sub, name FROM workspaces ORDER BY owner_sub')
   const data = { createdAt: new Date().toISOString(), shape: 'owner_sub', totals: {}, workspaces: {} }
-  for (const table of TABLES) data.totals[table] = num(query(`SELECT COUNT(*) AS n FROM ${table}`)[0]?.n)
-  for (const owner of owners) {
-    data.workspaces[owner.owner_sub] = { name: owner.name, ...metrics('owner_sub', owner.owner_sub) }
-  }
+  for (const owner of owners) data.workspaces[owner.owner_sub] = { name: owner.name, ...metrics('owner_sub', owner.owner_sub) }
+  const row = query(`SELECT ${TABLES.map((table) => `(SELECT COUNT(*) FROM ${table}) AS ${table}`).join(', ')}`)[0] ?? {}
+  for (const table of TABLES) data.totals[table] = num(row[table])
+
   const path = outPath ?? join('backups', `verify-snapshot-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`)
+  mkdirSync(dirname(resolvePath(path)), { recursive: true })
+  writeFileSync(resolvePath(path), `${JSON.stringify(data, null, 2)}\n`)
   console.log(`✔ snapshot written to ${path}`)
   for (const [owner, values] of Object.entries(data.workspaces)) {
     console.log(`  ${owner}: companies=${values.companies} contacts=${values.contacts} deals=${values.deals} activities=${values.activities} tasks=${values.tasks} files=${values.files} pipeline=${values.pipeline}`)
@@ -103,7 +120,7 @@ function backfill() {
 }
 
 function verify(baselinePath, r2ListPath) {
-  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'))
+  const baseline = JSON.parse(readFileSync(resolvePath(baselinePath), 'utf8'))
   const results = []
   const check = (name, ok, detail = '') => {
     results.push({ name, ok, detail })
@@ -122,15 +139,18 @@ function verify(baselinePath, r2ListPath) {
   for (const workspace of workspaces) {
     const before = baseline.workspaces[workspace.legacy_owner_sub] ?? {}
     const after = metrics('workspace_id', workspace.id)
-    const keys = ['companies', 'contacts', 'deals', 'activities', 'tasks', 'files', 'pipeline', 'openDeals', 'wonThisMonth', 'tasksDue']
-    const mismatches = keys.filter((key) => num(before[key]) !== num(after[key]))
-    check(`workspace ${workspace.id} matches baseline`, mismatches.length === 0, mismatches.length ? mismatches.map((k) => `${k}: ${before[k]}→${after[k]}`).join(', ') : 'all 10 metrics equal')
+    const mismatches = METRIC_KEYS.filter((key) => num(before[key]) !== num(after[key]))
+    check(
+      `workspace ${workspace.id} matches baseline`,
+      mismatches.length === 0,
+      mismatches.length ? mismatches.map((key) => `${key}: ${before[key]}→${after[key]}`).join(', ') : 'all 10 metrics equal',
+    )
   }
 
   // 3. No orphaned tenancy keys
+  const nulls = query(`SELECT ${TABLES.map((table) => `(SELECT COUNT(*) FROM ${table} WHERE workspace_id IS NULL) AS ${table}`).join(', ')}`)[0] ?? {}
   for (const table of TABLES) {
-    const nulls = num(query(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id IS NULL`)[0]?.n)
-    check(`${table}: no NULL workspace_id`, nulls === 0, `${nulls} orphan(s)`)
+    check(`${table}: no NULL workspace_id`, num(nulls[table]) === 0, `${num(nulls[table])} orphan(s)`)
   }
 
   // 4. Relationship integrity across workspaces
@@ -144,38 +164,39 @@ function verify(baselinePath, r2ListPath) {
     'activities → contact': `SELECT COUNT(*) AS n FROM activities a JOIN contacts c ON c.id = a.contact_id WHERE c.workspace_id IS NOT a.workspace_id`,
     'activities → deal': `SELECT COUNT(*) AS n FROM activities a JOIN deals d ON d.id = a.deal_id WHERE d.workspace_id IS NOT a.workspace_id`,
   }
-  for (const [label, sql] of Object.entries(integrity)) {
-    const count = num(query(sql)[0]?.n)
+  const labels = Object.keys(integrity)
+  const broken =
+    query(`SELECT ${labels.map((label, index) => `(${integrity[label]}) AS c${index}`).join(', ')}`)[0] ?? {}
+  labels.forEach((label, index) => {
+    const count = num(broken[`c${index}`])
     check(`${label} stays inside one workspace`, count === 0, `${count} cross-workspace link(s)`)
-  }
+  })
 
   // 5. Membership sanity
-  const noOwner = num(
-    query(
-      `SELECT COUNT(*) AS n FROM workspace_records w WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = w.id AND m.role = 'owner')`,
-    )[0]?.n,
-  )
-  check('every workspace has an owner', noOwner === 0, `${noOwner} without one`)
-
-  const missingUser = num(
-    query(`SELECT COUNT(*) AS n FROM memberships m WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = m.user_id)`)[0]?.n,
-  )
-  check('every membership points at a user', missingUser === 0, `${missingUser} dangling`)
-
-  const inactive = num(
-    query(`SELECT COUNT(*) AS n FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.status = 'deactivated' AND m.status = 'active'`)[0]?.n,
-  )
-  check('no active membership for a deactivated user', inactive === 0, `${inactive}`)
+  const membership =
+    query(`
+      SELECT
+        (SELECT COUNT(*) FROM workspace_records w
+          WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = w.id AND m.role = 'owner')) AS no_owner,
+        (SELECT COUNT(*) FROM memberships m
+          WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = m.user_id)) AS dangling,
+        (SELECT COUNT(*) FROM memberships m JOIN users u ON u.id = m.user_id
+          WHERE u.status = 'deactivated' AND m.status = 'active') AS inactive
+    `)[0] ?? {}
+  check('every workspace has an owner', num(membership.no_owner) === 0, `${num(membership.no_owner)} without one`)
+  check('every membership points at a user', num(membership.dangling) === 0, `${num(membership.dangling)} dangling`)
+  check('no active membership for a deactivated user', num(membership.inactive) === 0, `${num(membership.inactive)}`)
 
   // 6. Totals
+  const totals = query(`SELECT ${TABLES.map((table) => `(SELECT COUNT(*) FROM ${table}) AS ${table}`).join(', ')}`)[0] ?? {}
   for (const table of TABLES) {
-    const after = num(query(`SELECT COUNT(*) AS n FROM ${table}`)[0]?.n)
+    const after = num(totals[table])
     check(`${table}: total row count unchanged`, after === num(baseline.totals[table]), `${baseline.totals[table]} → ${after}`)
   }
 
   // 7. Files (optional R2 listing)
   if (r2ListPath) {
-    const listing = readFileSync(r2ListPath, 'utf8')
+    const listing = readFileSync(resolvePath(r2ListPath), 'utf8')
     const keys = [...listing.matchAll(/"key"\s*:\s*"([^"]+)"/g)].map((match) => match[1])
     const rows = query('SELECT key FROM files').map((row) => row.key)
     const missing = rows.filter((key) => !keys.includes(key))
@@ -186,9 +207,9 @@ function verify(baselinePath, r2ListPath) {
 
   const failed = results.filter((result) => !result.ok)
   const stamp = new Date().toISOString()
-  const reportDir = join(root, 'docs', 'reports', 'verification')
-  mkdirSync(reportDir, { recursive: true })
-  const reportPath = join(reportDir, `${stamp.replace(/[:.]/g, '-')}-workspace-migration.md`)
+  const directory = resolvePath(reportDir)
+  mkdirSync(directory, { recursive: true })
+  const reportPath = join(directory, `${stamp.replace(/[:.]/g, '-')}-workspace-migration.md`)
   const lines = [
     '# Workspace migration verification',
     '',
@@ -211,7 +232,6 @@ function verify(baselinePath, r2ListPath) {
   writeFileSync(reportPath.replace(/\.md$/, '.json'), `${JSON.stringify({ stamp, passed: failed.length === 0, results }, null, 2)}\n`)
   console.log(`${failed.length ? '✖' : '✔'} ${results.length - failed.length}/${results.length} checks passed → ${reportPath}`)
   if (failed.length) process.exitCode = 1
-  void now
 }
 
 if (mode === 'snapshot') snapshot(flag('--out'))

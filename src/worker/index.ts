@@ -14,6 +14,7 @@ import { tasks } from './routes/tasks'
 import { telemetry } from './routes/telemetry'
 import { workspace } from './routes/workspace'
 import { rateLimit, securityHeaders } from './security'
+import { requireWorkspace } from './tenancy'
 
 const app = new Hono<AppContext>()
 
@@ -29,7 +30,8 @@ app.get('/api/health', async (c) => {
 })
 
 const api = new Hono<AppContext>()
-api.use('*', requireUser, requireDb, rateLimit)
+// Identity → schema → workspace. Everything below runs inside a resolved workspace.
+api.use('*', requireUser, requireDb, requireWorkspace, rateLimit)
 api.route('/', workspace)
 api.route('/contacts', contacts)
 api.route('/companies', companies)

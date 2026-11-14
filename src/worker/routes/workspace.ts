@@ -5,28 +5,21 @@ import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, TASK_SELECT, mapActivity, mapTask, now } from '../db'
 import type { AppContext } from '../env'
 import { clearWorkspace, seedWorkspace } from '../seed'
+import { renameWorkspace } from '../tenancy'
 import type { DealStage, Me, Overview } from '../../shared/types'
 import { parseWorkspaceName } from '../../shared/schemas'
 import { readPaging } from '../../shared/pagination'
 
 export const workspace = new Hono<AppContext>()
 
-async function ensureWorkspace(db: D1Database, owner: string, name: string) {
-  const row = await db.prepare(`SELECT name, seeded_at FROM workspaces WHERE owner_sub = ?`).bind(owner).first<{ name: string; seeded_at: number | null }>()
-  if (row) return row
-  await db.prepare(`INSERT INTO workspaces (owner_sub, name, created_at) VALUES (?, ?, ?)`).bind(owner, name, now()).run()
-  // A brand-new workspace gets sample data so the product is furnished on first open.
-  await seedWorkspace(db, owner)
-  return { name, seeded_at: now() }
-}
-
+// The workspace is already resolved and provisioned by requireWorkspace, so
+// `/me` only reports it: no request can choose or create a different one.
 workspace.get('/me', async (c) => {
   const user = c.get('user')
-  const db = c.get('db')
-  const ws = await ensureWorkspace(db, user.sub, `${user.name?.split(' ')[0] ?? 'Your'}'s workspace`)
+  const ws = c.get('workspace')
   const body: Me = {
     user: { sub: user.sub, name: user.name, email: user.email, picture: user.picture },
-    workspace: { name: ws.name, seededAt: ws.seeded_at },
+    workspace: { id: ws.id, name: ws.name, role: ws.role, seededAt: ws.seededAt },
     capabilities: { database: true, files: Boolean(c.env.FILES) },
   }
   return privateJson(c, body)
@@ -37,20 +30,21 @@ workspace.patch('/workspace', async (c) => {
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseWorkspaceName(json.body)
   if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
-  await c.get('db').prepare(`UPDATE workspaces SET name = ? WHERE owner_sub = ?`).bind(parsed.value.name, c.get('user').sub).run()
+  await renameWorkspace(c.get('db'), c.get('workspace'), c.get('identity').userId, parsed.value.name)
   return privateJson(c, { ok: true })
 })
 
 workspace.post('/workspace/reset', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
-  await clearWorkspace(db, owner)
-  await seedWorkspace(db, owner)
+  const ws = c.get('workspace')
+  const owner = c.get('identity').userId
+  await clearWorkspace(db, owner, ws.id)
+  await seedWorkspace(db, owner, ws.id)
   return privateJson(c, { ok: true })
 })
 
 workspace.delete('/workspace/data', async (c) => {
-  await clearWorkspace(c.get('db'), c.get('user').sub)
+  await clearWorkspace(c.get('db'), c.get('identity').userId, c.get('workspace').id)
   return privateJson(c, { ok: true })
 })
 

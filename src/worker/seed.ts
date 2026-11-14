@@ -85,7 +85,7 @@ const taskTitles = [
   'Add second contact on the account',
 ]
 
-export async function seedWorkspace(db: D1Database, owner: string) {
+export async function seedWorkspace(db: D1Database, owner: string, workspaceId: string) {
   const t = Date.now()
   const statements: D1PreparedStatement[] = []
 
@@ -94,10 +94,24 @@ export async function seedWorkspace(db: D1Database, owner: string) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO companies (id, owner_sub, name, domain, industry, size, location, hue, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO companies (id, owner_sub, workspace_id, name, domain, industry, size, location, hue, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(companyIds[i], owner, c.name, c.domain, c.industry, c.size, c.location, hueFor(c.name), t - (60 - i * 5) * DAY, t - i * DAY),
+        .bind(
+          companyIds[i],
+          owner,
+          workspaceId,
+          c.name,
+          c.domain,
+          c.industry,
+          c.size,
+          c.location,
+          hueFor(c.name),
+          owner,
+          owner,
+          t - (60 - i * 5) * DAY,
+          t - i * DAY,
+        ),
     )
   })
 
@@ -109,12 +123,13 @@ export async function seedWorkspace(db: D1Database, owner: string) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO contacts (id, owner_sub, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO contacts (id, owner_sub, workspace_id, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           contactIds[i],
           owner,
+          workspaceId,
           companyIndex >= 0 ? companyIds[companyIndex] : null,
           first,
           last,
@@ -124,6 +139,8 @@ export async function seedWorkspace(db: D1Database, owner: string) {
           status,
           hueFor(first + last),
           lastActivity,
+          owner,
+          owner,
           t - (90 - i * 3) * DAY,
           lastActivity,
         ),
@@ -136,12 +153,13 @@ export async function seedWorkspace(db: D1Database, owner: string) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO deals (id, owner_sub, title, company_id, contact_id, value, stage, position, close_date, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO deals (id, owner_sub, workspace_id, title, company_id, contact_id, value, stage, position, close_date, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           dealIds[i],
           owner,
+          workspaceId,
           title,
           companyIndex >= 0 ? companyIds[companyIndex] : null,
           contactIds[contactIndex],
@@ -149,6 +167,8 @@ export async function seedWorkspace(db: D1Database, owner: string) {
           stage,
           i,
           closeDate,
+          owner,
+          owner,
           t - (45 - i * 2) * DAY,
           t - (i % 6) * DAY,
         ),
@@ -172,18 +192,21 @@ export async function seedWorkspace(db: D1Database, owner: string) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO deals (id, owner_sub, title, company_id, contact_id, value, stage, position, close_date, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'won', ?, ?, ?, ?)`,
+          `INSERT INTO deals (id, owner_sub, workspace_id, title, company_id, contact_id, value, stage, position, close_date, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'won', ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           id(),
           owner,
+          workspaceId,
           title,
           companyIds[companyIndex],
           contactIds[companyIndex * 2],
           value,
           100 + i,
           new Date(t - daysAgo * DAY).toISOString().slice(0, 10),
+          owner,
+          owner,
           t - (daysAgo + 20) * DAY,
           t - daysAgo * DAY,
         ),
@@ -197,17 +220,19 @@ export async function seedWorkspace(db: D1Database, owner: string) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           id(),
           owner,
+          workspaceId,
           kinds[i % kinds.length],
           noteBodies[i % noteBodies.length],
           contactIds[contactIndex],
           dealIndex >= 0 ? dealIds[dealIndex] : null,
           people[contactIndex][3] >= 0 ? companyIds[people[contactIndex][3]] : null,
+          owner,
           t - i * 0.8 * DAY - (i % 7) * 3_600_000,
         ),
     )
@@ -218,32 +243,39 @@ export async function seedWorkspace(db: D1Database, owner: string) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO tasks (id, owner_sub, title, due_at, done_at, contact_id, deal_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO tasks (id, owner_sub, workspace_id, title, due_at, done_at, contact_id, deal_id, created_by, updated_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           id(),
           owner,
+          workspaceId,
           title,
           due,
           i === 7 || i === 9 ? t - DAY : null,
           contactIds[(i * 3) % people.length],
           i % 2 === 0 ? dealIds[i % dealSeeds.length] : null,
+          owner,
+          owner,
           t - i * DAY,
         ),
     )
   })
 
   statements.push(db.prepare(`UPDATE workspaces SET seeded_at = ? WHERE owner_sub = ?`).bind(t, owner))
+  statements.push(db.prepare(`UPDATE workspace_records SET seeded_at = ? WHERE id = ?`).bind(t, workspaceId))
   // D1 batches are limited in size; chunk to stay well under the limit.
   for (let i = 0; i < statements.length; i += 40) await db.batch(statements.slice(i, i + 40))
 }
 
-export async function clearWorkspace(db: D1Database, owner: string) {
+export async function clearWorkspace(db: D1Database, owner: string, workspaceId: string) {
   await db.batch(
     ['activities', 'tasks', 'files', 'deals', 'contacts', 'companies'].map((table) =>
-      db.prepare(`DELETE FROM ${table} WHERE owner_sub = ?`).bind(owner),
+      db.prepare(`DELETE FROM ${table} WHERE workspace_id = ? OR owner_sub = ?`).bind(workspaceId, owner),
     ),
   )
-  await db.prepare(`UPDATE workspaces SET seeded_at = NULL WHERE owner_sub = ?`).bind(owner).run()
+  await db.batch([
+    db.prepare(`UPDATE workspaces SET seeded_at = NULL WHERE owner_sub = ?`).bind(owner),
+    db.prepare(`UPDATE workspace_records SET seeded_at = NULL WHERE id = ?`).bind(workspaceId),
+  ])
 }

@@ -233,12 +233,13 @@ deals.post('/', async (c) => {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO deals (id, owner_sub, title, company_id, contact_id, value, stage, position, close_date, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO deals (id, owner_sub, workspace_id, title, company_id, contact_id, value, stage, position, close_date, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         dealId,
         owner,
+        c.get('workspace').id,
         title,
         input.companyId ?? null,
         input.contactId ?? null,
@@ -246,12 +247,17 @@ deals.post('/', async (c) => {
         stage,
         (top?.p ?? 1) - 1,
         input.closeDate ?? null,
+        owner,
+        owner,
         t,
         t,
       ),
     db
-      .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, 'created', ?, ?, ?, ?, ?)`)
-      .bind(id(), owner, `Deal created in ${stageLabel(stage)}`, input.contactId ?? null, dealId, input.companyId ?? null, t),
+      .prepare(
+        `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+         VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id(), owner, c.get('workspace').id, `Deal created in ${stageLabel(stage)}`, input.contactId ?? null, dealId, input.companyId ?? null, owner, t),
   ])
   const row = await db.prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE d.owner_sub = ? AND d.id = ?`).bind(owner, dealId).first()
   return { status: 201, body: { deal: mapDeal(row as Record<string, unknown>) } }
@@ -347,14 +353,19 @@ deals.patch('/:id', async (c) => {
   if (stage !== existing.stage) {
     statements.push(
       db
-        .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, 'stage', ?, ?, ?, ?, ?)`)
+        .prepare(
+          `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+           VALUES (?, ?, ?, 'stage', ?, ?, ?, ?, ?, ?)`,
+        )
         .bind(
           id(),
           owner,
+          c.get('workspace').id,
           `Moved from ${stageLabel(existing.stage as string)} to ${stageLabel(stage)}`,
           (existing.contact_id as string | null) ?? null,
           dealId,
           (existing.company_id as string | null) ?? null,
+          owner,
           t,
         ),
     )

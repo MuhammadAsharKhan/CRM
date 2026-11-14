@@ -71,8 +71,22 @@ tasks.post('/', async (c) => {
   const result = await idempotent(c, 'tasks.create', async () => {
     const taskId = id()
     await db
-      .prepare(`INSERT INTO tasks (id, owner_sub, title, due_at, done_at, contact_id, deal_id, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`)
-      .bind(taskId, owner, title, input.dueAt ?? null, input.contactId ?? null, input.dealId ?? null, now())
+      .prepare(
+        `INSERT INTO tasks (id, owner_sub, workspace_id, title, due_at, done_at, contact_id, deal_id, created_by, updated_by, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        taskId,
+        owner,
+        c.get('workspace').id,
+        title,
+        input.dueAt ?? null,
+        input.contactId ?? null,
+        input.dealId ?? null,
+        owner,
+        owner,
+        now(),
+      )
       .run()
     const row = await db.prepare(`${TASK_SELECT} WHERE t.owner_sub = ? AND t.id = ?`).bind(owner, taskId).first()
     return { status: 201, body: { task: mapTask(row as Record<string, unknown>) } }

@@ -107,9 +107,12 @@ export interface WorkspaceUser {
   picture?: string
 }
 
+/** Workspace role, resolved server-side from the membership table. */
+export type Role = 'owner' | 'admin' | 'member' | 'viewer'
+
 export interface Me {
   user: { sub: string; name?: string; email?: string; picture?: string }
-  workspace: { name: string; seededAt: number | null }
+  workspace: { id: string; name: string; role: Role; seededAt: number | null }
   capabilities: { database: boolean; files: boolean }
 }
 

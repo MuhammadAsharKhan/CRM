@@ -77,8 +77,11 @@ activities.post('/', async (c) => {
     }
     const statements = [
       db
-        .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(activityId, owner, kind, body, contactId, dealId, companyId, t),
+        .prepare(
+          `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(activityId, owner, c.get('workspace').id, kind, body, contactId, dealId, companyId, owner, t),
     ]
     if (contactId) statements.push(db.prepare(`UPDATE contacts SET last_activity_at = ? WHERE owner_sub = ? AND id = ?`).bind(t, owner, contactId))
     await db.batch(statements)

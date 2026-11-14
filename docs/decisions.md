@@ -260,3 +260,15 @@ Four product questions were left open by the design and are now settled:
 - Member deletes need the record's `created_by`/`assignee_id` in the same query as the delete, which is why `0007` backfills both before any enforcement ships.
 - Invitation acceptance must work without email delivery, so the token is returned in the create response (once) and never logged.
 - Adding multi-workspace later is a resolution change plus a UI switcher, not a schema change.
+
+## D-015 — Identity seam and workspace resolution (Step 3)
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 2, Step 3
+
+1. **Identity enters through one interface.** `IdentityProvider.resolve(request, env)` returns `{ userId, email, name, picture }` or `null`; `requireUser` turns `null` into `401 unauthenticated` and never falls back to a hard-coded user. v1 ships `loopbackIdentity` (the single seat) so behaviour is unchanged; the OIDC adapter returns the same shape.
+2. **The workspace is resolved, never requested.** `requireWorkspace` reads active memberships for `identity.userId`, ignores `X-Workspace-Id` and query hints entirely, and exposes `{ id, name, role, seededAt }` on the context. More than one membership picks the newest (v1 is single-workspace).
+3. **First use provisions.** No active membership → one transaction-like batch creates `users` (upsert), `workspace_records`, the legacy `workspaces` row and an `owner` membership, then seeds sample data. The workspace id is deterministic (`ws-` + hex of the user id), matching what migration 0006 produced, so provisioning and the upgrade agree and re-running is a no-op.
+4. **Every write carries `workspace_id`** (plus `created_by`/`updated_by`, `actor_id`, `uploaded_by`) from the resolved workspace. This closes the window where rows created after the migration would have been unowned; `owner_sub` remains until Migration C.
+5. **Deactivation is immediate.** A `users.status = 'deactivated'` row fails resolution with `403 access_revoked` before any route runs. Deactivated memberships are simply not selected.
+
+**Consequences.** The loopback adapter keeps the current single-user product working while the OIDC adapter is written; the `Me` payload grows `workspace.id` and `workspace.role`; Step 4 can replace `owner_sub` predicates with `workspace_id` without another data migration.

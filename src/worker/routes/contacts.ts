@@ -88,13 +88,33 @@ contacts.post('/', async (c) => {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO contacts (id, owner_sub, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO contacts (id, owner_sub, workspace_id, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(contactId, owner, body.companyId ?? null, firstName, lastName, body.email ?? null, body.phone ?? null, body.title ?? null, body.status ?? 'lead', hueFor(firstName + lastName), t, t, t),
+        .bind(
+          contactId,
+          owner,
+          c.get('workspace').id,
+          body.companyId ?? null,
+          firstName,
+          lastName,
+          body.email ?? null,
+          body.phone ?? null,
+          body.title ?? null,
+          body.status ?? 'lead',
+          hueFor(firstName + lastName),
+          t,
+          owner,
+          owner,
+          t,
+          t,
+        ),
       db
-        .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, company_id, created_at) VALUES (?, ?, 'created', ?, ?, ?, ?)`)
-        .bind(id(), owner, 'Contact created', contactId, body.companyId ?? null, t),
+        .prepare(
+          `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, company_id, actor_id, created_at)
+           VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?)`,
+        )
+        .bind(id(), owner, c.get('workspace').id, 'Contact created', contactId, body.companyId ?? null, owner, t),
     ])
     const row = await db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId).first()
     return { status: 201, body: { contact: mapContact(row as Record<string, unknown>) } }

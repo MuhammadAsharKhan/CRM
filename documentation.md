@@ -156,7 +156,7 @@ Cloudflare Worker  (src/worker/index.ts — a Hono app)
 
 All workspace-owned tables carry `owner_sub` (the legacy workspace owner id) and every query currently filters on it. Ids are UUIDs (`crypto.randomUUID()`); timestamps are epoch milliseconds except `close_date` (ISO `YYYY-MM-DD`).
 
-**In transition.** Migrations 0006–0007 (Master Prompt 2, Step 2) add the multi-user shape *alongside* the current one: `users`, `workspace_records`, `memberships`, `invitations`, `audit_events`, plus `workspace_id`, `assignee_id`, `created_by`/`updated_by` (records), `actor_id` (activities) and `uploaded_by` (files), all backfilled from `owner_sub`. The running code still writes `owner_sub` only, so a record created by the current build has `workspace_id = NULL`; `node scripts/verify-workspace-migration.mjs backfill` repairs that, and Steps 3–4 make the Worker write the column directly. `owner_sub` and the legacy `workspaces` table are dropped by Migration C (0008), which ships only after the verification script passes on a verified release.
+**In transition.** Migrations 0006–0007 (Master Prompt 2, Step 2) add the multi-user shape *alongside* the current one, and Step 3 makes a fresh install provision its `users`, `workspace_records` and `memberships` rows before the first query: `users`, `workspace_records`, `memberships`, `invitations`, `audit_events`, plus `workspace_id`, `assignee_id`, `created_by`/`updated_by` (records), `actor_id` (activities) and `uploaded_by` (files), all backfilled from `owner_sub`. The running code still writes `owner_sub` only, so a record created by the current build has `workspace_id = NULL`; `node scripts/verify-workspace-migration.mjs backfill` repairs that, and Steps 3–4 make the Worker write the column directly. `owner_sub` and the legacy `workspaces` table are dropped by Migration C (0008), which ships only after the verification script passes on a verified release.
 
 ### Multi-user tables (0006–0007)
 | Table | Purpose |
@@ -213,11 +213,13 @@ Base path `/api`. All responses are JSON unless a file is streamed. Every `/api/
 | --- | --- | --- |
 | `GET` | `/api/health` | `{ ok, status, appVersion, instanceId, schemaVersion, appliedSchemaVersion, checkedAt, checks }` — no customer data (see §14) |
 
-### Workspace routes (`requireUser` + `requireDb`)
+### Workspace routes (`requireUser` → `requireDb` → `requireWorkspace` → `rateLimit`)
+
+Identity comes from one provider (`src/worker/identity.ts`); the workspace comes from the membership table (`src/worker/tenancy.ts`). A fresh install creates its `users`, `workspace_records` and `memberships` rows — and seeds sample data — on the first request, and every write carries `workspace_id`. Client-supplied workspace ids (`X-Workspace-Id`, query strings) are ignored.
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/api/me` | `{ user, workspace, capabilities }`; creates the workspace and seeds sample data on first call |
+| `GET` | `/api/me` | `{ user, workspace: { id, name, role, seededAt }, capabilities }`; the workspace already exists by the time this runs |
 | `PATCH` | `/api/workspace` | `{ name }` (≤ 60 chars) |
 | `POST` | `/api/workspace/reset` | Clears then re-seeds sample data |
 | `DELETE` | `/api/workspace/data` | Deletes every record in the workspace |
@@ -261,7 +263,8 @@ Every failure returns one envelope, never cached:
 | Status | Codes | Meaning |
 | --- | --- | --- |
 | `400` | `validation_error`, `invalid_json` | A field failed the shared schema, or the body is not JSON |
-| `403` | `forbidden` | Mutation from a foreign/absent Origin |
+| `401` | `unauthenticated` | The identity provider returned no user |
+| `403` | `forbidden`, `access_revoked` | Mutation from a foreign/absent Origin, or a deactivated account/membership |
 | `404` | `not_found` | Record not found (or not owned by this workspace) |
 | `409` | `stale_write`, `neighbour_moved`, `invalid_neighbour`, `idempotency_conflict`, `conflict` | Concurrent edit lost the race; the body carries the current record where useful |
 | `413` | `payload_too_large` | Upload over the size limit |
@@ -345,7 +348,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 54 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 64 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -361,6 +364,9 @@ npm run test:unit # migrations only, no server
 | `tests/pagination.test.mjs` | window + total, `pageSize` cap, negative page, empty page, sorting, filters, board slices, cursors |
 | `tests/ordering.test.mjs` | server-owned positions, stale `409`, invalid neighbour, cross-stage moves, concurrent moves, gap rebalancing |
 | `tests/migration.test.mjs` | unique versions, fresh-database apply, idempotent re-run, seeded rows survive |
+| `tests/migration-legacy.test.mjs` | seeds a pre-migration (`owner_sub`) database, snapshots it, applies 0006/0007, runs the verifier (must pass), then forces a NULL `workspace_id` and expects it to fail |
+| `tests/tenancy.test.mjs` | provisioning creates user + workspace + owner membership, the seed path leaves no row unowned, provisioning is idempotent, upgraded workspaces are adopted without reseeding, deactivated users are refused |
+| `tests/workspace.test.mjs` | `/me` reports the resolved workspace and role; `X-Workspace-Id` and query hints cannot change scope |
 
 Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.
 

@@ -52,11 +52,17 @@ files.post('/', async (c) => {
   const t = now()
   await db.batch([
     db
-      .prepare(`INSERT INTO files (id, owner_sub, key, name, size, mime, contact_id, deal_id, company_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(fileId, owner, key, file.name.slice(0, 200), file.size, mime, contactId, dealId, companyId, t),
+      .prepare(
+        `INSERT INTO files (id, owner_sub, workspace_id, key, name, size, mime, contact_id, deal_id, company_id, uploaded_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(fileId, owner, c.get('workspace').id, key, file.name.slice(0, 200), file.size, mime, contactId, dealId, companyId, owner, t),
     db
-      .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, 'file', ?, ?, ?, ?, ?)`)
-      .bind(id(), owner, `Attached ${file.name.slice(0, 200)}`, contactId, dealId, companyId, t),
+      .prepare(
+        `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+         VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id(), owner, c.get('workspace').id, `Attached ${file.name.slice(0, 200)}`, contactId, dealId, companyId, owner, t),
   ])
   const row = await db.prepare(`SELECT * FROM files WHERE owner_sub = ? AND id = ?`).bind(owner, fileId).first()
   return privateJson(c, { file: mapFile(row as Record<string, unknown>) }, 201)

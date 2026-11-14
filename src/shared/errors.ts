@@ -1,5 +1,7 @@
 /** Stable API error codes. Clients may branch on these; messages are for humans. */
 export type ErrorCode =
+  | 'unauthenticated'
+  | 'access_revoked'
   | 'validation_error'
   | 'invalid_json'
   | 'not_found'

@@ -4,6 +4,7 @@
 //   npm run migrate          → local D1 (Miniflare state under .wrangler/)
 //   npm run migrate:remote   → the deployed D1 database (needs wrangler auth)
 //   npm run migrate -- --persist-to <dir>   → an isolated local state directory
+//   npm run migrate -- --to 5               → stop after version 5 (tests, staged rollouts)
 //
 // Each file is applied once. The version is the leading number of the filename;
 // the migrations table is created here so the first run needs no bootstrap step.
@@ -17,6 +18,12 @@ const database = 'crm'
 const target = process.argv.includes('--remote') ? '--remote' : '--local'
 const persistIndex = process.argv.indexOf('--persist-to')
 const persist = persistIndex > -1 ? ` --persist-to "${process.argv[persistIndex + 1]}"` : ''
+const toIndex = process.argv.indexOf('--to')
+const upTo = toIndex > -1 ? Number(process.argv[toIndex + 1]) : Infinity
+if (Number.isNaN(upTo)) {
+  console.error('--to needs a migration version, e.g. --to 5')
+  process.exit(2)
+}
 
 function wrangler(args) {
   return execSync(`npx wrangler d1 execute ${database} ${target}${persist} ${args}`, {
@@ -62,6 +69,10 @@ for (const file of files) {
   if (!Number.isInteger(version)) {
     console.error(`Skipping ${file}: expected a leading migration number, e.g. 0002_add_x.sql`)
     process.exitCode = 1
+    continue
+  }
+  if (version > upTo) {
+    console.log(`… ${file} held back (--to ${upTo})`)
     continue
   }
   if (applied.has(version)) {
