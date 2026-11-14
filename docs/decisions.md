@@ -107,3 +107,28 @@ Format: decision, options considered, reason, date.
 - The legacy absolute `position` in `PATCH` still works for the deal form and seed scripts, but the board only uses move mode.
 - A rebalance rewrites positions for one stage, so `updated_at` does not change (only `position`) and cursor pagination keyset order stays valid because it is re-derived per request.
 - `409` bodies include the fresh deal so the UI can merge instead of guessing; the board currently discards the optimistic preview and refetches.
+
+## D-007 — Shared schemas, error envelope and idempotency
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 6
+
+**Decision.** Request validation lives in `src/shared/schemas.ts` and is imported by both the Worker and the forms, so a rule cannot drift between client and server. Every failure returns `{ error: <stable code>, message, fields? }` through `fail()`. Retryable creates accept an `Idempotency-Key` and are backed by an `idempotency_keys` table.
+
+**Options for validation.**
+
+1. Add Zod (or Valibot) and share schemas. Clean API, but a new runtime dependency in the Worker bundle and a migration of every existing hand-written check.
+2. Plain typed parsers with a small set of primitives (chosen). No dependency, no bundle growth, and the parsers stay readable — at the cost of writing the per-field logic by hand.
+3. Validate only on the client. Rejected: the API is the trust boundary.
+
+**Options for idempotency.**
+
+1. Rely on unique business keys. Rejected: records have no natural unique key (two deals may share a title).
+2. Store the response after the handler finishes. Rejected: two concurrent retries both execute before either row exists — the classic duplicate-create race.
+3. Claim the key *before* running and fill in the response afterwards (chosen). The second request finds the claim and gets `409 idempotency_conflict` instead of creating a second record; verified with two simultaneous POSTs.
+
+**Consequences.**
+- `schema_migrations` version 4 owns one new table; nothing else changed shape.
+- Keys are scoped per owner (`PRIMARY KEY (owner_sub, key)`) and pruned after 24 h on the next write; a cron/cleanup job is not needed for correctness.
+- Over-long input is now rejected instead of silently truncated, which is the behaviour the audit flagged.
+- A failed request releases its key, so a retry after a 500 is allowed; a successful replay never re-runs the handler.
+- Field messages are prose in the route/parser, not a message catalogue — that is a later localisation task.

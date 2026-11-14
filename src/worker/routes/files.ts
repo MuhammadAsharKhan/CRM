@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 
+import { fail } from '../http'
 import { privateJson } from '../auth'
 import { id, mapFile, now } from '../db'
 import type { AppContext } from '../env'
@@ -20,9 +21,9 @@ function requireBucket(bucket: R2Bucket | undefined) {
 
 files.onError((error, c) => {
   const status = (error as { status?: number }).status
-  if (status === 503) return c.json({ error: 'storage_missing', message: error.message }, 503)
+  if (status === 503) return fail(c, 'storage_missing', error.message, 503)
   console.error(error)
-  return c.json({ error: 'Something went wrong.' }, 500)
+  return fail(c, 'internal_error', 'Something went wrong.', 500)
 })
 
 files.post('/', async (c) => {
@@ -31,12 +32,12 @@ files.post('/', async (c) => {
   const owner = c.get('user').sub
   const form = await c.req.formData()
   const file = form.get('file')
-  if (!(file instanceof File)) return c.json({ error: 'Choose a file.' }, 400)
-  if (file.size > MAX_BYTES) return c.json({ error: 'Files are limited to 10 MB.' }, 400)
+  if (!(file instanceof File)) return fail(c, 'validation_error', 'Choose a file.', 400, { file: 'Required.' })
+  if (file.size > MAX_BYTES) return fail(c, 'payload_too_large', 'Files are limited to 10 MB.', 413)
   const contactId = String(form.get('contactId') ?? '') || null
   const dealId = String(form.get('dealId') ?? '') || null
   const companyId = String(form.get('companyId') ?? '') || null
-  if (!contactId && !dealId && !companyId) return c.json({ error: 'Attach the file to a contact, deal or company.' }, 400)
+  if (!contactId && !dealId && !companyId) return fail(c, 'validation_error', 'Attach the file to a contact, deal or company.', 400)
 
   const fileId = id()
   const key = `${owner}/${fileId}`
@@ -58,9 +59,9 @@ files.get('/:id', async (c) => {
   const bucket = requireBucket(c.env.FILES)
   const owner = c.get('user').sub
   const row = await c.get('db').prepare(`SELECT key, name, mime FROM files WHERE owner_sub = ? AND id = ?`).bind(owner, c.req.param('id')).first<{ key: string; name: string; mime: string }>()
-  if (!row) return c.json({ error: 'Not found.' }, 404)
+  if (!row) return fail(c, 'not_found', 'Not found.', 404)
   const object = await bucket.get(row.key)
-  if (!object) return c.json({ error: 'Not found.' }, 404)
+  if (!object) return fail(c, 'not_found', 'Not found.', 404)
   const disposition = c.req.query('download') !== undefined ? 'attachment' : 'inline'
   return new Response(object.body, {
     headers: {
@@ -78,7 +79,7 @@ files.delete('/:id', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const row = await db.prepare(`SELECT key FROM files WHERE owner_sub = ? AND id = ?`).bind(owner, c.req.param('id')).first<{ key: string }>()
-  if (!row) return c.json({ error: 'Not found.' }, 404)
+  if (!row) return fail(c, 'not_found', 'Not found.', 404)
   await db.prepare(`DELETE FROM files WHERE owner_sub = ? AND id = ?`).bind(owner, c.req.param('id')).run()
   await bucket.delete(row.key)
   return privateJson(c, { ok: true })
@@ -91,11 +92,11 @@ files.put('/avatar/:contactId', async (c) => {
   const owner = c.get('user').sub
   const contactId = c.req.param('contactId')
   const contact = await db.prepare(`SELECT avatar_key FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<{ avatar_key: string | null }>()
-  if (!contact) return c.json({ error: 'Not found.' }, 404)
+  if (!contact) return fail(c, 'not_found', 'Not found.', 404)
   const form = await c.req.formData()
   const file = form.get('file')
-  if (!(file instanceof File) || !IMAGE_TYPES.has(file.type)) return c.json({ error: 'Choose a PNG, JPEG, WebP or GIF image.' }, 400)
-  if (file.size > 4 * 1024 * 1024) return c.json({ error: 'Images are limited to 4 MB.' }, 400)
+  if (!(file instanceof File) || !IMAGE_TYPES.has(file.type)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Unsupported image type.' })
+  if (file.size > 4 * 1024 * 1024) return fail(c, 'payload_too_large', 'Images are limited to 4 MB.', 413)
   const key = `${owner}/avatars/${contactId}/${crypto.randomUUID()}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type } })
   await db.prepare(`UPDATE contacts SET avatar_key = ?, updated_at = ? WHERE owner_sub = ? AND id = ?`).bind(key, now(), owner, contactId).run()
@@ -107,9 +108,9 @@ files.get('/avatar/:contactId', async (c) => {
   const bucket = requireBucket(c.env.FILES)
   const owner = c.get('user').sub
   const contact = await c.get('db').prepare(`SELECT avatar_key FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, c.req.param('contactId')).first<{ avatar_key: string | null }>()
-  if (!contact?.avatar_key) return c.json({ error: 'Not found.' }, 404)
+  if (!contact?.avatar_key) return fail(c, 'not_found', 'Not found.', 404)
   const object = await bucket.get(contact.avatar_key)
-  if (!object) return c.json({ error: 'Not found.' }, 404)
+  if (!object) return fail(c, 'not_found', 'Not found.', 404)
   return new Response(object.body, {
     headers: {
       'Content-Type': object.httpMetadata?.contentType ?? 'image/jpeg',

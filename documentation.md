@@ -239,12 +239,25 @@ Base path `/api`. All responses are JSON unless a file is streamed. Every `/api/
 
 ### Errors
 
-| Status | Meaning |
-| --- | --- |
-| `400` | Validation failure (`{ error: '…' }`) |
-| `403` | Mutation from a foreign/absent Origin |
-| `404` | Record not found |
-| `503` | `database_missing`, `storage_missing`, `migration_required` (run `npm run migrate`), `schema_check_failed` — the app renders the setup screen |
+Every failure returns one envelope, never cached:
+
+```json
+{ "error": "validation_error", "message": "Check the highlighted fields.", "fields": { "firstName": "Required." } }
+```
+
+| Status | Codes | Meaning |
+| --- | --- | --- |
+| `400` | `validation_error`, `invalid_json` | A field failed the shared schema, or the body is not JSON |
+| `403` | `forbidden` | Mutation from a foreign/absent Origin |
+| `404` | `not_found` | Record not found (or not owned by this workspace) |
+| `409` | `stale_write`, `neighbour_moved`, `invalid_neighbour`, `idempotency_conflict`, `conflict` | Concurrent edit lost the race; the body carries the current record where useful |
+| `413` | `payload_too_large` | Upload over the size limit |
+| `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
+| `503` | `database_missing`, `storage_missing`, `migration_required` | Setup/migration problem; the app renders the setup screen |
+
+**Validation** lives in `src/shared/schemas.ts` and is used by the Worker and the forms. Only whitelisted fields are read, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
+
+**Idempotency.** `POST /api/contacts`, `/companies`, `/deals`, `/tasks` and `/activities` accept an `Idempotency-Key` header (8–128 chars, `A-Za-z0-9._:-`). A replay returns the original status and body with `Idempotency-Replayed: true`; a duplicate that arrives while the first is still running gets `409 idempotency_conflict`. Keys are scoped per owner and expire after 24 h.
 
 ---
 

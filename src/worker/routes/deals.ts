@@ -1,10 +1,12 @@
 import { Hono } from 'hono'
 
+import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, id, mapActivity, mapDeal, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 import { DEAL_STAGES } from '../../shared/types'
 import { readPaging } from '../../shared/pagination'
+import { parseDeal } from '../../shared/schemas'
 
 export const deals = new Hono<AppContext>()
 
@@ -132,7 +134,7 @@ deals.get('/', async (c) => {
   const view = params.get('view')
 
   if (stage) {
-    if (!isStage(stage)) return c.json({ error: 'Unknown stage.' }, 400)
+    if (!isStage(stage)) return fail(c, 'validation_error', 'Unknown stage.', 400, { stage: 'Unknown stage.' })
     const limit = clampInt(params.get('limit'), 50, 1, 200)
     const cursor = parseCursor(params.get('cursor'))
     const where = cursor
@@ -204,7 +206,7 @@ deals.get('/:id', async (c) => {
     db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE owner_sub = ? AND deal_id = ?`).bind(owner, dealId),
   ])
   const deal = row.results[0]
-  if (!deal) return c.json({ error: 'Not found.' }, 404)
+  if (!deal) return fail(c, 'not_found', 'Not found.', 404)
   return privateJson(c, {
     deal: mapDeal(deal as Record<string, unknown>),
     activities: (activities.results as Record<string, unknown>[]).map(mapActivity),
@@ -213,30 +215,18 @@ deals.get('/:id', async (c) => {
   })
 })
 
-type DealInput = {
-  title?: string
-  companyId?: string | null
-  contactId?: string | null
-  value?: number
-  stage?: string
-  /** Legacy absolute position; ignored when the move fields below are present. */
-  position?: number
-  closeDate?: string | null
-  /** Move mode: the card that ends up above the moved deal. */
-  afterId?: string | null
-  /** Move mode: the card that ends up below the moved deal. */
-  beforeId?: string | null
-  /** Version the client loaded; a mismatch is a stale write. */
-  version?: number
-}
-
 deals.post('/', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
-  const input = await c.req.json<DealInput>()
-  const title = input.title?.trim().slice(0, 120)
-  if (!title) return c.json({ error: 'Title is required.' }, 400)
-  const stage = isStage(input.stage) ? input.stage : 'lead'
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseDeal(json.body, 'create')
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const input = parsed.value
+  const title = input.title ?? ''
+  const stage = input.stage ?? 'lead'
+
+  const result = await idempotent(c, 'deals.create', async () => {
   const dealId = id()
   const t = now()
   const top = await db.prepare(`SELECT MIN(position) AS p FROM deals WHERE owner_sub = ? AND stage = ?`).bind(owner, stage).first<{ p: number | null }>()
@@ -250,21 +240,24 @@ deals.post('/', async (c) => {
         dealId,
         owner,
         title,
-        input.companyId || null,
-        input.contactId || null,
-        Math.max(0, Math.round(Number(input.value) || 0)),
+        input.companyId ?? null,
+        input.contactId ?? null,
+        input.value ?? 0,
         stage,
         (top?.p ?? 1) - 1,
-        input.closeDate || null,
+        input.closeDate ?? null,
         t,
         t,
       ),
     db
       .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, 'created', ?, ?, ?, ?, ?)`)
-      .bind(id(), owner, `Deal created in ${stageLabel(stage)}`, input.contactId || null, dealId, input.companyId || null, t),
+      .bind(id(), owner, `Deal created in ${stageLabel(stage)}`, input.contactId ?? null, dealId, input.companyId ?? null, t),
   ])
   const row = await db.prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE d.owner_sub = ? AND d.id = ?`).bind(owner, dealId).first()
-  return privateJson(c, { deal: mapDeal(row as Record<string, unknown>) }, 201)
+  return { status: 201, body: { deal: mapDeal(row as Record<string, unknown>) } }
+  })
+  if (result.replayed) c.header('Idempotency-Replayed', 'true')
+  return privateJson(c, result.body, result.status)
 })
 
 async function currentDeal(db: D1Database, owner: string, dealId: string) {
@@ -276,9 +269,13 @@ deals.patch('/:id', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const dealId = c.req.param('id')
-  const input = await c.req.json<DealInput>()
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseDeal(json.body, 'update')
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM deals WHERE owner_sub = ? AND id = ?`).bind(owner, dealId).first<Record<string, unknown>>()
-  if (!existing) return c.json({ error: 'Not found.' }, 404)
+  if (!existing) return fail(c, 'not_found', 'Not found.', 404)
 
   // Optimistic concurrency: a move carries the version the client last saw.
   if (input.version !== undefined && Number(input.version) !== Number(existing.version ?? 0)) {
@@ -293,10 +290,10 @@ deals.patch('/:id', async (c) => {
     )
   }
 
-  const title = (input.title ?? (existing.title as string)).trim().slice(0, 120)
-  if (!title) return c.json({ error: 'Title is required.' }, 400)
-  const stage = isStage(input.stage) ? input.stage : (existing.stage as string)
-  const position = input.position === undefined ? Number(existing.position) : Number(input.position)
+  const title = input.title ?? (existing.title as string)
+  if (!title) return fail(c, 'validation_error', 'Title is required.', 400, { title: 'Required.' })
+  const stage = input.stage ?? (existing.stage as string)
+  const position = Number(existing.position)
   const afterId = input.afterId ?? null
   const beforeId = input.beforeId ?? null
 
@@ -335,7 +332,7 @@ deals.patch('/:id', async (c) => {
         title,
         input.companyId === undefined ? (existing.company_id as string | null) : input.companyId || null,
         input.contactId === undefined ? (existing.contact_id as string | null) : input.contactId || null,
-        input.value === undefined ? Number(existing.value) : Math.max(0, Math.round(Number(input.value) || 0)),
+        input.value === undefined ? Number(existing.value) : input.value,
         stage,
         ...(isMove ? [owner, afterId, owner, beforeId] : [position]),
         input.closeDate === undefined ? (existing.close_date as string | null) : input.closeDate || null,

@@ -1,10 +1,12 @@
 import { Hono } from 'hono'
 
+import { fail, readJson } from '../http'
 import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, TASK_SELECT, mapActivity, mapTask, now } from '../db'
 import type { AppContext } from '../env'
 import { clearWorkspace, seedWorkspace } from '../seed'
 import type { DealStage, Me, Overview } from '../../shared/types'
+import { parseWorkspaceName } from '../../shared/schemas'
 import { readPaging } from '../../shared/pagination'
 
 export const workspace = new Hono<AppContext>()
@@ -31,10 +33,11 @@ workspace.get('/me', async (c) => {
 })
 
 workspace.patch('/workspace', async (c) => {
-  const { name } = await c.req.json<{ name?: string }>()
-  const clean = name?.trim().slice(0, 60)
-  if (!clean) return c.json({ error: 'Name is required.' }, 400)
-  await c.get('db').prepare(`UPDATE workspaces SET name = ? WHERE owner_sub = ?`).bind(clean, c.get('user').sub).run()
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseWorkspaceName(json.body)
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  await c.get('db').prepare(`UPDATE workspaces SET name = ? WHERE owner_sub = ?`).bind(parsed.value.name, c.get('user').sub).run()
   return privateJson(c, { ok: true })
 })
 

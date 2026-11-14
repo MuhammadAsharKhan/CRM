@@ -110,7 +110,13 @@ async function main() {
     afterParallel.every((_, i) => i === 0 || afterParallel[i - 1].position <= afterParallel[i].position),
   )
   check('no card was lost or duplicated by the parallel writes', sameStage.every((d) => afterParallel.some((x) => x.id === d.id)))
-  check('every appended card sits below the anchor', sameStage.every((d) => afterParallel.find((x) => x.id === d.id).position > anchor.position))
+  // Compare column order, not absolute numbers: a rebalance may have renumbered the stage.
+  const anchorIndex = afterParallel.findIndex((d) => d.id === anchor.id)
+  check(
+    'every appended card sits below the anchor',
+    anchorIndex >= 0 && sameStage.every((d) => afterParallel.findIndex((x) => x.id === d.id) > anchorIndex),
+    `anchor=${anchorIndex}`,
+  )
 
   // ---- parallel cross-stage moves -----------------------------------------
   const wonColumn = await stageColumn('won')

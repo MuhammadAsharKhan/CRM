@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { requireUser } from './auth'
 import { requireDb } from './db'
 import type { AppContext } from './env'
+import { fail } from './http'
 import { activities } from './routes/activities'
 import { companies } from './routes/companies'
 import { contacts } from './routes/contacts'
@@ -28,12 +29,12 @@ app.route('/api', api)
 
 app.onError((error, c) => {
   console.error(error)
-  return c.json({ error: 'Something went wrong.' }, 500)
+  return fail(c, 'internal_error', 'Something went wrong.', 500)
 })
 
 app.notFound((c) =>
   c.req.path.startsWith('/api/')
-    ? c.json({ error: 'Not found.' }, 404)
+    ? fail(c, 'not_found', 'Not found.', 404)
     : c.env.ASSETS.fetch(c.req.raw),
 )
 

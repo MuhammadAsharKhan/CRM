@@ -8,6 +8,7 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public code?: string,
+    public fields?: Record<string, string>,
   ) {
     super(message)
   }
@@ -28,14 +29,16 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
   if (!response.ok) {
     let message = response.statusText
     let code: string | undefined
+    let fields: Record<string, string> | undefined
     try {
-      const body = (await response.json()) as { error?: string; message?: string }
+      const body = (await response.json()) as { error?: string; message?: string; fields?: Record<string, string> }
       message = body.message ?? body.error ?? message
       code = body.error
+      fields = body.fields
     } catch {
       /* no body */
     }
-    throw new ApiError(response.status, message, code)
+    throw new ApiError(response.status, message, code, fields)
   }
   if (response.status === 204) return undefined as T
   return (await response.json()) as T

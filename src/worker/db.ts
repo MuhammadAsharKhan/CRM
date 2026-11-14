@@ -6,7 +6,7 @@ import type { AppContext } from './env'
  * The schema version this build needs. Migrations live in migrations/*.sql and
  * are applied by `npm run migrate`; nothing is created at request time.
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 export class MigrationRequiredError extends Error {
   constructor() {

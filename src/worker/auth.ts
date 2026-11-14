@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono'
 
 import type { AppContext } from './env'
+import { fail } from './http'
 import type { WorkspaceUser } from '../shared/types'
 
 // The app has no account system: every request is handled as this one workspace
@@ -22,7 +23,7 @@ export const requireUser: MiddlewareHandler<AppContext> = async (c, next) => {
   c.header('Cache-Control', 'private, no-store')
   const { method } = c.req
   if (method !== 'GET' && method !== 'HEAD' && !isSameOriginRequest(c.req.raw)) {
-    return c.json({ error: 'Cross-origin request refused.' }, 403)
+    return fail(c, 'forbidden', 'Cross-origin request refused.', 403)
   }
   c.set('user', LOCAL_USER)
   await next()

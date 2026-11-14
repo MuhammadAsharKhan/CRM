@@ -1,10 +1,12 @@
 import { Hono } from 'hono'
 
+import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapContact, mapDeal, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 import { CONTACT_STATUSES } from '../../shared/types'
 import { readPaging } from '../../shared/pagination'
+import { parseContact } from '../../shared/schemas'
 
 export const contacts = new Hono<AppContext>()
 
@@ -59,7 +61,7 @@ contacts.get('/:id', async (c) => {
     db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId),
   ])
   const contact = row.results[0]
-  if (!contact) return c.json({ error: 'Not found.' }, 404)
+  if (!contact) return fail(c, 'not_found', 'Not found.', 404)
   return privateJson(c, {
     contact: mapContact(contact as Record<string, unknown>),
     activities: (activities.results as Record<string, unknown>[]).map(mapActivity),
@@ -69,59 +71,50 @@ contacts.get('/:id', async (c) => {
   })
 })
 
-type ContactInput = {
-  firstName?: string
-  lastName?: string
-  email?: string | null
-  phone?: string | null
-  title?: string | null
-  status?: string
-  companyId?: string | null
-}
-
-function clean(input: ContactInput) {
-  const firstName = input.firstName?.trim().slice(0, 80)
-  return {
-    firstName,
-    lastName: input.lastName?.trim().slice(0, 80) ?? '',
-    email: input.email?.trim().slice(0, 160) || null,
-    phone: input.phone?.trim().slice(0, 40) || null,
-    title: input.title?.trim().slice(0, 80) || null,
-    status: CONTACT_STATUSES.includes(input.status as never) ? (input.status as string) : 'lead',
-    companyId: input.companyId || null,
-  }
-}
-
 contacts.post('/', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
-  const body = clean(await c.req.json<ContactInput>())
-  if (!body.firstName) return c.json({ error: 'First name is required.' }, 400)
-  const contactId = id()
-  const t = now()
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO contacts (id, owner_sub, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(contactId, owner, body.companyId, body.firstName, body.lastName, body.email, body.phone, body.title, body.status, hueFor(body.firstName + body.lastName), t, t, t),
-    db
-      .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, company_id, created_at) VALUES (?, ?, 'created', ?, ?, ?, ?)`)
-      .bind(id(), owner, 'Contact created', contactId, body.companyId, t),
-  ])
-  const row = await db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId).first()
-  return privateJson(c, { contact: mapContact(row as Record<string, unknown>) }, 201)
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseContact(json.body, 'create')
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const body = parsed.value
+  const firstName = body.firstName ?? ''
+  const lastName = body.lastName ?? ''
+
+  const result = await idempotent(c, 'contacts.create', async () => {
+    const contactId = id()
+    const t = now()
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO contacts (id, owner_sub, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(contactId, owner, body.companyId ?? null, firstName, lastName, body.email ?? null, body.phone ?? null, body.title ?? null, body.status ?? 'lead', hueFor(firstName + lastName), t, t, t),
+      db
+        .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, company_id, created_at) VALUES (?, ?, 'created', ?, ?, ?, ?)`)
+        .bind(id(), owner, 'Contact created', contactId, body.companyId ?? null, t),
+    ])
+    const row = await db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId).first()
+    return { status: 201, body: { contact: mapContact(row as Record<string, unknown>) } }
+  })
+  if (result.replayed) c.header('Idempotency-Replayed', 'true')
+  return privateJson(c, result.body, result.status)
 })
 
 contacts.patch('/:id', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const contactId = c.req.param('id')
-  const input = await c.req.json<ContactInput>()
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseContact(json.body, 'update')
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<Record<string, unknown>>()
-  if (!existing) return c.json({ error: 'Not found.' }, 404)
-  const merged = clean({
+  if (!existing) return fail(c, 'not_found', 'Not found.', 404)
+  const merged = {
     firstName: input.firstName ?? (existing.first_name as string),
     lastName: input.lastName ?? (existing.last_name as string),
     email: input.email === undefined ? (existing.email as string | null) : input.email,
@@ -129,8 +122,8 @@ contacts.patch('/:id', async (c) => {
     title: input.title === undefined ? (existing.title as string | null) : input.title,
     status: input.status ?? (existing.status as string),
     companyId: input.companyId === undefined ? (existing.company_id as string | null) : input.companyId,
-  })
-  if (!merged.firstName) return c.json({ error: 'First name is required.' }, 400)
+  }
+  if (!merged.firstName) return fail(c, 'validation_error', 'First name is required.', 400, { firstName: 'Required.' })
   await db
     .prepare(
       `UPDATE contacts SET first_name = ?, last_name = ?, email = ?, phone = ?, title = ?, status = ?, company_id = ?, updated_at = ?

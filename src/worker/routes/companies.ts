@@ -1,9 +1,11 @@
 import { Hono } from 'hono'
 
+import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapCompany, mapContact, mapDeal, now } from '../db'
 import type { AppContext } from '../env'
 import { readPaging } from '../../shared/pagination'
+import { parseCompany } from '../../shared/schemas'
 
 export const companies = new Hono<AppContext>()
 
@@ -54,7 +56,7 @@ companies.get('/:id', async (c) => {
     db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE owner_sub = ? AND company_id = ?`).bind(owner, companyId),
   ])
   const company = row.results[0]
-  if (!company) return c.json({ error: 'Not found.' }, 404)
+  if (!company) return fail(c, 'not_found', 'Not found.', 404)
   return privateJson(c, {
     company: mapCompany(company as Record<string, unknown>),
     contacts: (people.results as Record<string, unknown>[]).map(mapContact),
@@ -64,48 +66,47 @@ companies.get('/:id', async (c) => {
   })
 })
 
-type CompanyInput = { name?: string; domain?: string | null; industry?: string | null; size?: string | null; location?: string | null }
-
 companies.post('/', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
-  const input = await c.req.json<CompanyInput>()
-  const name = input.name?.trim().slice(0, 100)
-  if (!name) return c.json({ error: 'Name is required.' }, 400)
-  const companyId = id()
-  const t = now()
-  await db
-    .prepare(
-      `INSERT INTO companies (id, owner_sub, name, domain, industry, size, location, hue, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      companyId,
-      owner,
-      name,
-      input.domain?.trim().toLowerCase().replace(/^https?:\/\//, '').slice(0, 120) || null,
-      input.industry?.trim().slice(0, 60) || null,
-      input.size?.trim().slice(0, 30) || null,
-      input.location?.trim().slice(0, 80) || null,
-      hueFor(name),
-      t,
-      t,
-    )
-    .run()
-  const row = await db.prepare(`${COMPANY_SELECT} WHERE co.owner_sub = ? AND co.id = ?`).bind(owner, companyId).first()
-  return privateJson(c, { company: mapCompany(row as Record<string, unknown>) }, 201)
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseCompany(json.body, 'create')
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const body = parsed.value
+  const name = body.name ?? ''
+  const domain = body.domain ? body.domain.toLowerCase().replace(/^https?:\/\//, '') : null
+
+  const result = await idempotent(c, 'companies.create', async () => {
+    const companyId = id()
+    const t = now()
+    await db
+      .prepare(
+        `INSERT INTO companies (id, owner_sub, name, domain, industry, size, location, hue, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(companyId, owner, name, domain, body.industry ?? null, body.size ?? 'Unknown', body.location ?? null, hueFor(name), t, t)
+      .run()
+    const row = await db.prepare(`${COMPANY_SELECT} WHERE co.owner_sub = ? AND co.id = ?`).bind(owner, companyId).first()
+    return { status: 201, body: { company: mapCompany(row as Record<string, unknown>) } }
+  })
+  if (result.replayed) c.header('Idempotency-Replayed', 'true')
+  return privateJson(c, result.body, result.status)
 })
 
 companies.patch('/:id', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const companyId = c.req.param('id')
-  const input = await c.req.json<CompanyInput>()
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseCompany(json.body, 'update')
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM companies WHERE owner_sub = ? AND id = ?`).bind(owner, companyId).first<Record<string, unknown>>()
-  if (!existing) return c.json({ error: 'Not found.' }, 404)
-  const name = (input.name ?? (existing.name as string)).trim().slice(0, 100)
-  if (!name) return c.json({ error: 'Name is required.' }, 400)
+  if (!existing) return fail(c, 'not_found', 'Not found.', 404)
+  const name = input.name ?? (existing.name as string)
   const pick = (key: 'domain' | 'industry' | 'size' | 'location') =>
-    input[key] === undefined ? (existing[key] as string | null) : input[key]?.trim() || null
+    input[key] === undefined ? (existing[key] as string | null) : input[key] || null
   await db
     .prepare(`UPDATE companies SET name = ?, domain = ?, industry = ?, size = ?, location = ?, updated_at = ? WHERE owner_sub = ? AND id = ?`)
     .bind(name, pick('domain'), pick('industry'), pick('size'), pick('location'), now(), owner, companyId)

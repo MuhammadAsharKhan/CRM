@@ -1,13 +1,13 @@
 import { Hono } from 'hono'
 
+import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, id, mapActivity, now } from '../db'
 import type { AppContext } from '../env'
 import { readPaging } from '../../shared/pagination'
+import { parseActivity } from '../../shared/schemas'
 
 export const activities = new Hono<AppContext>()
-
-const KINDS = new Set(['note', 'call', 'email', 'meeting'])
 
 // Paginated timeline for one record. Detail endpoints return the first page;
 // this is how the UI asks for the rest.
@@ -19,7 +19,7 @@ activities.get('/', async (c) => {
   const dealId = params.get('dealId')
   const companyId = params.get('companyId')
   if (!contactId && !dealId && !companyId) {
-    return c.json({ error: 'Filter by contactId, dealId or companyId.' }, 400)
+    return fail(c, 'validation_error', 'Filter by contactId, dealId or companyId.', 400)
   }
   const paging = readPaging(params, 50)
   const where = ['a.owner_sub = ?']
@@ -56,31 +56,37 @@ activities.get('/', async (c) => {
 activities.post('/', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
-  const input = await c.req.json<{ kind?: string; body?: string; contactId?: string | null; dealId?: string | null }>()
-  const body = input.body?.trim().slice(0, 2000)
-  if (!body) return c.json({ error: 'Write something first.' }, 400)
-  const kind = KINDS.has(input.kind ?? '') ? (input.kind as string) : 'note'
-  const t = now()
-  const activityId = id()
-  let companyId: string | null = null
-  if (input.contactId) {
-    const contact = await db.prepare(`SELECT company_id FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, input.contactId).first<{ company_id: string | null }>()
-    if (!contact) return c.json({ error: 'Not found.' }, 404)
-    companyId = contact.company_id
-  } else if (input.dealId) {
-    const deal = await db.prepare(`SELECT company_id FROM deals WHERE owner_sub = ? AND id = ?`).bind(owner, input.dealId).first<{ company_id: string | null }>()
-    if (!deal) return c.json({ error: 'Not found.' }, 404)
-    companyId = deal.company_id
-  }
-  const statements = [
-    db
-      .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(activityId, owner, kind, body, input.contactId || null, input.dealId || null, companyId, t),
-  ]
-  if (input.contactId) statements.push(db.prepare(`UPDATE contacts SET last_activity_at = ? WHERE owner_sub = ? AND id = ?`).bind(t, owner, input.contactId))
-  await db.batch(statements)
-  const row = await db.prepare(`${ACTIVITY_SELECT} WHERE a.owner_sub = ? AND a.id = ?`).bind(owner, activityId).first()
-  return privateJson(c, { activity: mapActivity(row as Record<string, unknown>) }, 201)
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseActivity(json.body)
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  const { kind, body, contactId, dealId } = parsed.value
+
+  const result = await idempotent(c, 'activities.create', async () => {
+    const t = now()
+    const activityId = id()
+    let companyId: string | null = null
+    if (contactId) {
+      const contact = await db.prepare(`SELECT company_id FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<{ company_id: string | null }>()
+      if (!contact) return { status: 404, body: { error: 'not_found', message: 'Not found.' } }
+      companyId = contact.company_id
+    } else if (dealId) {
+      const deal = await db.prepare(`SELECT company_id FROM deals WHERE owner_sub = ? AND id = ?`).bind(owner, dealId).first<{ company_id: string | null }>()
+      if (!deal) return { status: 404, body: { error: 'not_found', message: 'Not found.' } }
+      companyId = deal.company_id
+    }
+    const statements = [
+      db
+        .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(activityId, owner, kind, body, contactId, dealId, companyId, t),
+    ]
+    if (contactId) statements.push(db.prepare(`UPDATE contacts SET last_activity_at = ? WHERE owner_sub = ? AND id = ?`).bind(t, owner, contactId))
+    await db.batch(statements)
+    const row = await db.prepare(`${ACTIVITY_SELECT} WHERE a.owner_sub = ? AND a.id = ?`).bind(owner, activityId).first()
+    return { status: 201, body: { activity: mapActivity(row as Record<string, unknown>) } }
+  })
+  if (result.replayed) c.header('Idempotency-Replayed', 'true')
+  return privateJson(c, result.body, result.status)
 })
 
 activities.delete('/:id', async (c) => {

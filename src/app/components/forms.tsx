@@ -4,6 +4,14 @@ import { api, useApiMutation, useCompanies, useContacts } from '../lib/api'
 import { fromDateInput, toDateInput } from '../lib/format'
 import { Button, Dialog, Field, Input, Select, useFieldId, useToast } from './ui'
 import { CONTACT_STATUSES, DEAL_STAGES, type Company, type Contact, type Deal, type Task } from '../../shared/types'
+import { firstError, parseCompany, parseContact, parseDeal, parseTask } from '../../shared/schemas'
+
+/** Client-side use of the same schema the Worker applies. */
+function checkFields(ok: boolean, fields: Record<string, string> | undefined, toast: (message: string) => void): boolean {
+  if (ok) return true
+  toast(firstError(fields ?? {}) ?? 'Check the highlighted fields.')
+  return false
+}
 
 
 // Each form works for create and edit: pass `initial` to edit.
@@ -54,6 +62,8 @@ export function ContactForm({
 
   function submit(e: FormEvent) {
     e.preventDefault()
+    const parsed = parseContact(form, initial ? 'update' : 'create')
+    if (!checkFields(parsed.ok, parsed.ok ? undefined : parsed.fields, toast)) return
     save.mutate(form)
   }
 
@@ -176,6 +186,8 @@ export function CompanyForm({ open, onClose, initial, onSaved }: { open: boolean
         id="company-form"
         onSubmit={(e) => {
           e.preventDefault()
+          const parsed = parseCompany(form, initial ? 'update' : 'create')
+          if (!checkFields(parsed.ok, parsed.ok ? undefined : parsed.fields, toast)) return
           save.mutate(form)
         }}
         className="grid gap-4"
@@ -272,6 +284,8 @@ export function DealForm({
         id="deal-form"
         onSubmit={(e) => {
           e.preventDefault()
+          const parsed = parseDeal(form, initial ? 'update' : 'create')
+          if (!checkFields(parsed.ok, parsed.ok ? undefined : parsed.fields, toast)) return
           save.mutate(form)
         }}
         className="grid gap-4"
@@ -387,6 +401,8 @@ export function TaskForm({
         id="task-form"
         onSubmit={(e) => {
           e.preventDefault()
+          const parsed = parseTask({ title: form.title, dueAt: fromDateInput(form.due) }, initial ? 'update' : 'create')
+          if (!checkFields(parsed.ok, parsed.ok ? undefined : parsed.fields, toast)) return
           save.mutate(form)
         }}
         className="grid gap-4"
