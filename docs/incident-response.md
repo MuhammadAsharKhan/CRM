@@ -9,6 +9,7 @@ This is a one-operator runbook: it says what to do first, what to check and how 
 1. **Stop the bleeding, not the evidence.** If the instance is being abused, unpublish/disable the route in Cloudflare or put Access in front of it — do not delete data.
 2. Note the time, what you saw and what you changed (`docs/reports/` or an incident note).
 3. Decide the class below and follow it. When in doubt, treat it as a data-integrity incident and take a D1 export **before** any repair.
+4. If a user reports a failure, ask for the `X-Request-Id` shown in their browser's network tab: every log line carries it, along with `instanceId` and `appVersion` (see `docs/observability.md`). `GET /api/health` tells you whether a binding is `degraded`, `migration_required` or missing before you dig further.
 
 Useful commands:
 

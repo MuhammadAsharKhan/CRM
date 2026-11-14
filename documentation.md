@@ -198,7 +198,7 @@ Base path `/api`. All responses are JSON unless a file is streamed. Every `/api/
 
 | Method | Path | Response |
 | --- | --- | --- |
-| `GET` | `/api/health` | `{ ok: true }` |
+| `GET` | `/api/health` | `{ ok, status, appVersion, instanceId, schemaVersion, appliedSchemaVersion, checkedAt, checks }` — no customer data (see §14) |
 
 ### Workspace routes (`requireUser` + `requireDb`)
 
@@ -348,3 +348,15 @@ The UI and file routes have no automated tests.
 - **Vite `preview` has no API.** It serves the built SPA only; use `dev` (Miniflare) or a deployed Worker to exercise the API.
 - **Schema changes.** Add a new `migrations/000N_name.sql`, run `npm run migrate`, and bump `SCHEMA_VERSION` in `src/worker/db.ts` to the same number. Never edit an applied migration — `0001` is `IF NOT EXISTS` throughout and will not fix drift.
 - **Single workspace.** There is no team, sharing, account or invitation model — all records belong to one `owner_sub`.
+
+---
+
+## 14. Observability
+
+- **Request ids.** Every request gets an id (a well-formed `X-Request-Id` from a proxy is reused, otherwise a UUID) and returns it as `X-Request-Id`, including asset and error responses. Logs, client error reports and bug reports share that id.
+- **Logs.** One JSON object per line on stdout: `{ level, event, ts, requestId, instanceId, appVersion, method, path, status, durationMs, userId?, rateLimited? }`. `event` is `request`, `client_error` or `error_report`. Query strings and request bodies are never logged.
+- **Redaction.** `redact()` in `src/shared/observability.ts` strips emails (`[email]`), bearer/basic credentials, `token=`/`secret=`/`password=`/`idempotency-key=` values, 64+ character opaque blobs, and caps every value.
+- **Health.** `GET /api/health` (public, `no-store`) returns `ok`, `status` (`ok` / `degraded` / `setup_required`), `appVersion`, `instanceId`, `schemaVersion`, `appliedSchemaVersion`, `checkedAt` and per-binding `checks`. It reads schema metadata and `head`s a non-existent R2 key — no customer rows, counts or ids.
+- **Error reporting.** `ErrorReportingAdapter` (shared) is the provider seam. The Worker logs a structured line and optionally POSTs to `ERROR_REPORT_WEBHOOK`; the browser installs `error`/`unhandledrejection` handlers that post to `/api/client-errors` (deduplicated, max 5 per session, never throws).
+- **Version.** `__APP_VERSION__` is injected at build time from `package.json` by `vite.config.ts`.
+- **Checking.** `node scripts/dev/observability-check.mjs`; details in `docs/observability.md`.

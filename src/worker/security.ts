@@ -42,6 +42,11 @@ export const securityHeaders: MiddlewareHandler<AppContext> = async (c, next) =>
     headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   }
 
+  // Asset responses never take pending headers, so the request id is applied to
+  // the rebuilt (mutable) response here, where every path passes through.
+  const requestId = c.get('requestId')
+  if (requestId) headers.set('X-Request-Id', requestId)
+
   c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers })
 }
 

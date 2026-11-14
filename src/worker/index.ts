@@ -2,23 +2,31 @@ import { Hono } from 'hono'
 
 import { requireUser } from './auth'
 import { requireDb } from './db'
-import { rateLimit, securityHeaders } from './security'
 import type { AppContext } from './env'
 import { fail } from './http'
+import { healthSnapshot, reportError, requestContext } from './observability'
 import { activities } from './routes/activities'
 import { companies } from './routes/companies'
 import { contacts } from './routes/contacts'
 import { deals } from './routes/deals'
 import { files } from './routes/files'
 import { tasks } from './routes/tasks'
+import { telemetry } from './routes/telemetry'
 import { workspace } from './routes/workspace'
+import { rateLimit, securityHeaders } from './security'
 
 const app = new Hono<AppContext>()
 
-// Headers are applied to every response, including assets and downloads.
+// Header merge happens outermost, after every other middleware has run.
 app.use('*', securityHeaders)
+// Assigns the request id and writes one structured log line per request.
+app.use('*', requestContext)
 
-app.get('/api/health', (c) => c.json({ ok: true }))
+// Public: version, schema version and binding status only — never customer data.
+app.get('/api/health', async (c) => {
+  c.header('Cache-Control', 'private, no-store')
+  return c.json(await healthSnapshot(c))
+})
 
 const api = new Hono<AppContext>()
 api.use('*', requireUser, requireDb, rateLimit)
@@ -29,10 +37,17 @@ api.route('/deals', deals)
 api.route('/tasks', tasks)
 api.route('/activities', activities)
 api.route('/files', files)
+api.route('/client-errors', telemetry)
 app.route('/api', api)
 
 app.onError((error, c) => {
-  console.error(error)
+  reportError(c, {
+    source: 'worker',
+    message: error.message || error.name || 'Unknown error',
+    stack: error.stack,
+    route: new URL(c.req.url).pathname,
+    level: 'error',
+  })
   return fail(c, 'internal_error', 'Something went wrong.', 500)
 })
 

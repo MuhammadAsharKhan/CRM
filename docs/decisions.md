@@ -168,3 +168,21 @@ Format: decision, options considered, reason, date.
 - A legitimate `.docx` uploads as `application/zip`; the stored name still ends in `.docx`, so users see the right file, but the MIME is coarse.
 - Text detection is a heuristic over the first 512 bytes; a binary file that happens to look like text is stored as `text/plain`. It is still never rendered inline.
 - Changing allowed types means editing one list in `file-type.ts`; there is no per-workspace policy yet.
+
+## D-010 — Structured logs, request ids and an error-reporting seam
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 8
+
+**Decision.** One JSON object per line on stdout/stderr, written by a single `log()` helper. Every request carries an id (proxy-supplied when well-formed, otherwise a UUID), returned as `X-Request-Id` on every response including assets. `GET /api/health` reports app version, required and applied schema version, instance id and per-binding status. Client-side errors post to `/api/client-errors`; worker errors run through the same reporter. `ErrorReportingAdapter` is the swap-in seam for any provider.
+
+**Options.**
+
+1. Cloudflare Logpush / Workers Logs with a provider dashboard — no code, but it lives outside the repo, cannot be exercised locally, and does not carry request ids into client reports.
+2. A hosted APM (Sentry et al.) wired directly into routes — good product, but a dependency and a vendor key before the app has accounts; the prompt asks for a provider-agnostic interface, not a provider.
+3. Console JSON + a webhook adapter + the browser intake route (**chosen**). Zero dependencies, works locally and on Workers, and any provider can be added by writing one adapter.
+
+**Consequences.**
+- Logs are only as useful as the sink: Cloudflare retains them briefly, so shipping them to a provider is still the operator's job (`ERROR_REPORT_WEBHOOK`, Logpush).
+- Redaction is regex-based and runs before emission; it removes emails, credentials and opaque blobs, but a secret in an unexpected shape could still pass. Nothing logs request bodies or file contents.
+- The client intake is rate limited by the shared `mutate` bucket and stores nothing in D1 — reports are fire-and-forget, so there is no history beyond the log sink.
+- A 5xx now emits two lines (`request` at error level and `error_report`); that duplication is deliberate so a provider that only ingests `error_report` still sees failures.
