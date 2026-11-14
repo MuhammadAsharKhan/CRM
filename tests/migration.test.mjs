@@ -38,7 +38,7 @@ function query(sql) {
 test('every migration file has a unique, ordered version', () => {
   const files = readdirSync(join(root, 'migrations')).filter((file) => file.endsWith('.sql')).sort()
   const versions = files.map((file) => Number(file.slice(0, 4)))
-  assert.ok(versions.length >= 5, 'expected the full migration set')
+  assert.ok(versions.length >= 7, 'expected the full migration set')
   assert.deepEqual(versions, [...new Set(versions)], 'versions are unique')
   assert.deepEqual(versions, [...versions].sort((a, b) => a - b), 'filenames sort in version order')
 })
@@ -46,16 +46,32 @@ test('every migration file has a unique, ordered version', () => {
 test('migrating a fresh database creates the schema and records every version', () => {
   const first = migrate()
   assert.equal(first.status, 0, first.stderr)
-  assert.match(first.stdout, /Applied 5 migration\(s\)/)
+  assert.match(first.stdout, /Applied 7 migration\(s\)/)
 
   const versions = query('SELECT version FROM schema_migrations ORDER BY version')
   assert.deepEqual(
     versions.map((row) => row.version),
-    [1, 2, 3, 4, 5],
+    [1, 2, 3, 4, 5, 6, 7],
   )
 
   const tables = query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((row) => row.name)
-  for (const table of ['activities', 'companies', 'contacts', 'deals', 'files', 'idempotency_keys', 'rate_limits', 'schema_migrations', 'tasks', 'workspaces']) {
+  for (const table of [
+    'activities',
+    'audit_events',
+    'companies',
+    'contacts',
+    'deals',
+    'files',
+    'idempotency_keys',
+    'invitations',
+    'memberships',
+    'rate_limits',
+    'schema_migrations',
+    'tasks',
+    'users',
+    'workspace_records',
+    'workspaces',
+  ]) {
     assert.ok(tables.includes(table), `missing table ${table} (have ${tables.join(', ')})`)
   }
 
@@ -70,7 +86,7 @@ test('re-running migrations is a no-op', () => {
   assert.match(second.stdout, /Schema up to date/)
 
   const versions = query('SELECT version FROM schema_migrations')
-  assert.equal(versions.length, 5, 'no version applied twice')
+  assert.equal(versions.length, 7, 'no version applied twice')
 })
 
 test('a seeded copy keeps its rows after another migrate run', () => {

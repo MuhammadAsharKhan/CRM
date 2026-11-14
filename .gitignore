@@ -1,8 +1,10 @@
+
 !.DS_Store
 *.log
 .dev.vars
 .dev.vars.*
 .tmp
 .wrangler
+backups
 dist
 node_modules

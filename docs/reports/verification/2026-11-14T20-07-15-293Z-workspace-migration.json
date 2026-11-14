@@ -1,0 +1,131 @@
+{
+  "stamp": "2026-11-14T20:07:15.293Z",
+  "passed": true,
+  "results": [
+    {
+      "name": "every legacy owner has exactly one workspace",
+      "ok": true,
+      "detail": "1 workspace(s) vs 1 owner(s)"
+    },
+    {
+      "name": "workspace ws-6c6f63616c2d75736572 matches baseline",
+      "ok": true,
+      "detail": "all 10 metrics equal"
+    },
+    {
+      "name": "companies: no NULL workspace_id",
+      "ok": true,
+      "detail": "0 orphan(s)"
+    },
+    {
+      "name": "contacts: no NULL workspace_id",
+      "ok": true,
+      "detail": "0 orphan(s)"
+    },
+    {
+      "name": "deals: no NULL workspace_id",
+      "ok": true,
+      "detail": "0 orphan(s)"
+    },
+    {
+      "name": "activities: no NULL workspace_id",
+      "ok": true,
+      "detail": "0 orphan(s)"
+    },
+    {
+      "name": "tasks: no NULL workspace_id",
+      "ok": true,
+      "detail": "0 orphan(s)"
+    },
+    {
+      "name": "files: no NULL workspace_id",
+      "ok": true,
+      "detail": "0 orphan(s)"
+    },
+    {
+      "name": "deals → company stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "deals → contact stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "tasks → contact stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "tasks → deal stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "files → contact stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "files → deal stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "activities → contact stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "activities → deal stays inside one workspace",
+      "ok": true,
+      "detail": "0 cross-workspace link(s)"
+    },
+    {
+      "name": "every workspace has an owner",
+      "ok": true,
+      "detail": "0 without one"
+    },
+    {
+      "name": "every membership points at a user",
+      "ok": true,
+      "detail": "0 dangling"
+    },
+    {
+      "name": "no active membership for a deactivated user",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "companies: total row count unchanged",
+      "ok": true,
+      "detail": "10 → 10"
+    },
+    {
+      "name": "contacts: total row count unchanged",
+      "ok": true,
+      "detail": "22 → 22"
+    },
+    {
+      "name": "deals: total row count unchanged",
+      "ok": true,
+      "detail": "26 → 26"
+    },
+    {
+      "name": "activities: total row count unchanged",
+      "ok": true,
+      "detail": "39 → 39"
+    },
+    {
+      "name": "tasks: total row count unchanged",
+      "ok": true,
+      "detail": "10 → 10"
+    },
+    {
+      "name": "files: total row count unchanged",
+      "ok": true,
+      "detail": "0 → 0"
+    }
+  ]
+}

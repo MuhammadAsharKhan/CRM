@@ -154,7 +154,20 @@ Cloudflare Worker  (src/worker/index.ts — a Hono app)
 
 ## 6. Data model
 
-All tables carry `owner_sub` (the workspace owner id) and every query filters on it. Ids are UUIDs (`crypto.randomUUID()`); timestamps are epoch milliseconds except `close_date` (ISO `YYYY-MM-DD`).
+All workspace-owned tables carry `owner_sub` (the legacy workspace owner id) and every query currently filters on it. Ids are UUIDs (`crypto.randomUUID()`); timestamps are epoch milliseconds except `close_date` (ISO `YYYY-MM-DD`).
+
+**In transition.** Migrations 0006–0007 (Master Prompt 2, Step 2) add the multi-user shape *alongside* the current one: `users`, `workspace_records`, `memberships`, `invitations`, `audit_events`, plus `workspace_id`, `assignee_id`, `created_by`/`updated_by` (records), `actor_id` (activities) and `uploaded_by` (files), all backfilled from `owner_sub`. The running code still writes `owner_sub` only, so a record created by the current build has `workspace_id = NULL`; `node scripts/verify-workspace-migration.mjs backfill` repairs that, and Steps 3–4 make the Worker write the column directly. `owner_sub` and the legacy `workspaces` table are dropped by Migration C (0008), which ships only after the verification script passes on a verified release.
+
+### Multi-user tables (0006–0007)
+| Table | Purpose |
+| --- | --- |
+| `users` | Identity-provider subject, email, name, picture, `status` (`active`/`deactivated`) |
+| `workspace_records` | Workspace as tenancy key: `id`, `name`, `demo_mode`, `record_visibility`, `seeded_at`, `legacy_owner_sub` (renamed to `workspaces` in Migration C) |
+| `memberships` | `(workspace_id, user_id)` PK with `role` (`owner`/`admin`/`member`/`viewer`) and `status` |
+| `invitations` | Single-use hashed token, role, expiry, status, inviter/acceptant |
+| `audit_events` | Actor, action, target, JSON metadata, timestamp — admin-only viewer |
+
+Design, permission matrix and migration/rollback plan: `docs/multiuser-design.md`.
 
 ### `workspaces`
 | Column | Type | Notes |

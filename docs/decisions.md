@@ -243,3 +243,20 @@ Format: decision, options considered, reason, date.
 - R2 keys change shape for new uploads (`<workspace_id>/…`) while old keys keep `owner_sub`; the `files` row remains the only lookup path, so nothing has to be renamed.
 - Roles are enforced by one `permissions.ts` + `requirePermission` used by every route; the test matrix is generated from the same table as the design so drift fails the suite.
 - `viewer` is behind a default-off flag; `assignee` and `created_by`/`updated_by` land with the same migration wave to avoid a second data backfill.
+
+## D-014 — Multi-user product decisions (Step 2 inputs)
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 2, Steps 2–9
+
+Four product questions were left open by the design and are now settled:
+
+1. **Identity is hosted OIDC.** The Worker verifies the provider's token through one `IdentityProvider` adapter; no vendor secret, client id or session format leaks into the schema or routes. First-party accounts remain a drop-in alternative because the adapter returns `{ userId, email, name }` and nothing else.
+2. **Members may delete only records they created or are assigned to.** Owners and admins may delete anything in the workspace. The rule lives in the permission module plus an ownership predicate on `UPDATE`/`DELETE`, so it holds for the API, not just the UI.
+3. **Invitations are copied from the UI in v1.** No mail provider is required to ship; `EmailSender` is an interface with a console stub, and the single-use token is displayed once to the inviter.
+4. **One workspace per user in v1.** `memberships` is many-to-many, but resolution takes the single active membership and ignores any client-supplied workspace id.
+
+**Consequences.**
+- Steps 3–4 can enforce roles without waiting on a mail vendor; only the OIDC adapter and its configuration are needed.
+- Member deletes need the record's `created_by`/`assignee_id` in the same query as the delete, which is why `0007` backfills both before any enforcement ships.
+- Invitation acceptance must work without email delivery, so the token is returned in the create response (once) and never logged.
+- Adding multi-workspace later is a resolution change plus a UI switcher, not a schema change.

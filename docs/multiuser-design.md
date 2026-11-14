@@ -284,10 +284,14 @@ Rules: never edit an applied migration (forward-fix only, as established in D-00
 | Audit table growth | 365-day retention query, indexed by `(workspace_id, created_at)` |
 | Viewer role scope creep | Behind `ENABLE_VIEWER_ROLE`, default off |
 
-**Open decisions (need your call):**
+**Decisions taken (2026-11-14, confirmed before Step 2):**
 
-1. **Identity provider** — A (hosted OIDC), B (first-party accounts) or C (single-seat demo)? Recommended: A.
-2. **Member delete rights** — may a member delete records they can see, or only ones they created/are assigned? Recommended: delete requires admin unless `record_visibility = 'assigned'` and they are the assignee.
+1. **Identity provider — A, hosted OIDC.** Identity enters through the `IdentityProvider` seam (§2); the adapter lands in Step 3 and no vendor credentials are stored in the repo.
+2. **Member delete rights — only records they created or are assigned.** Enforced in `can()`/`requirePermission` plus an ownership predicate on delete (and update) for `member`; admins and owners may delete anything in the workspace. With `record_visibility = 'all'`, a member can therefore see everything but only delete their own/assigned rows.
+3. **Invitation delivery — copy the link from the UI in v1.** `EmailSender` stays an interface with a console implementation; the token is shown once.
+4. **Multiple workspaces per user — not in v1.** The schema supports it; resolution picks the single active membership and ignores client hints.
+
+Remaining not covered here: they are recorded in `docs/decisions.md` (D-014).
 3. **Invitations when no mail provider exists** — v1 copies a link from the UI (recommended) vs blocking on a provider.
 4. **Multiple workspaces per user** — keep v1 single (recommended, matches the prompt) or build the switcher now.
 
