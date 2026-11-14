@@ -32,6 +32,8 @@ Audited: 2026-11-14, against `src/worker/auth.ts`, `src/worker/index.ts`, `src/w
 
 ## Preconditions for any paid/multi-user work
 
+These are now designed: see `docs/multiuser-design.md` (Master Prompt 2, Step 1), which defines the identity seam, the workspace/membership schema, the permission matrix and the staged migration away from `owner_sub`. None of it is implemented yet.
+
 - An identity provider (or first-party accounts) and a session model.
 - Server-enforced roles and a permission matrix (update.md C2).
 - Audit events for administrative and destructive actions (update.md C3, Prompt 2 Step 7).

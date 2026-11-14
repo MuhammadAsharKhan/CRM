@@ -225,3 +225,21 @@ Format: decision, options considered, reason, date.
 - The Worker's own real bindings are tested, so a broken binding or migration fails the suite — but a production-only difference (real Cloudflare edge, R2 consistency) is still out of reach.
 - Dev-server CORS is disabled (`server.cors: false`) so the browser dev environment matches the Worker, which never emits `Access-Control-Allow-*`. That changed one header assertion from “true in prod, false in dev” into something testable.
 - There is no coverage threshold and no browser/E2E layer; those belong to a later step.
+
+## D-013 — Multi-user tenancy: workspace as the key, staged migrations, identity seam
+
+**Date:** 2026-11-14 · **Status:** accepted (design) · **Prompt:** 2, Step 1
+
+**Decision.** Deep design in `docs/multiuser-design.md`. In summary: a new `workspace_records` table (renamed to `workspaces` only in the final migration) becomes the tenancy key; `memberships(workspace_id, user_id, role, status)` is the only place a role comes from; identity enters through a single `IdentityProvider` seam so the app never reads a user id from a request; and the move away from `owner_sub` is three additive-then-destructive migrations gated by a verification script.
+
+**Why not a single big migration?** The Worker and D1 deploy separately. A migration that drops `owner_sub` while the old Worker is still live takes the app down; additive steps (A, B) let the new code deploy before the old column disappears, and the destructive step (C) waits for a verified release.
+
+**Why not rename `workspaces` in place?** The current table is keyed by `owner_sub` and the running Worker queries it. Creating `workspace_records` alongside it keeps both shapes valid during the transition.
+
+**Why an identity seam rather than picking a provider now?** The provider is a product decision (hosted OIDC vs first-party accounts) with a billing/credentials dependency. The schema does not care which; the seam means Step 3 can be written once and the adapter swapped. Enforcement is not claimed until an adapter exists.
+
+**Consequences.**
+- Until Migration C, both `owner_sub` and `workspace_id` exist. A route that filters only the old column would still work and leak across workspaces, so a grep-level test forbids `owner_sub` in route files and the verification script fails on any NULL `workspace_id`.
+- R2 keys change shape for new uploads (`<workspace_id>/…`) while old keys keep `owner_sub`; the `files` row remains the only lookup path, so nothing has to be renamed.
+- Roles are enforced by one `permissions.ts` + `requirePermission` used by every route; the test matrix is generated from the same table as the design so drift fails the suite.
+- `viewer` is behind a default-off flag; `assignee` and `created_by`/`updated_by` land with the same migration wave to avoid a second data backfill.
