@@ -1,0 +1,332 @@
+# CRM — Project Documentation
+
+A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as static assets plus a Hono JSON API on the same origin, backed by Cloudflare D1 (SQL) and R2 (object storage). There are no accounts; the Worker attaches one fixed workspace owner to each request.
+
+---
+
+## 1. Features
+
+| Area | What it does |
+| --- | --- |
+| **Overview** | KPI tiles (pipeline value, won this month vs last, open deals, new contacts in 30 days, tasks due in 24h), a 6-month won-revenue bar series, per-stage totals, recent activity feed and upcoming tasks. |
+| **Contacts** | Paginated list (25/page) with text search, status filter, company filter and sort by activity or name. Detail page: profile, inline editing, activity log, related deals, attachments, avatar upload. |
+| **Companies** | List with search and per-company rollups (contact count, open deals, open value). Detail page: company profile, people, deals, activity. |
+| **Deals** | Kanban board (drag and drop between six stages, ordered by `position`) and list view. Detail drawer with editing, stage history, notes and files. |
+| **Tasks** | Open/done list ordered by due date, quick complete toggles, optional link to a contact or deal. |
+| **Notes / activity** | Typed entries (`note`, `call`, `email`, `meeting`) on contacts and deals; stage changes, record creation and file uploads are logged automatically. |
+| **Files** | Upload up to 10 MB, attach to a contact/deal/company, stream back inline or as a download. Avatars are separate, PNG/JPEG/WebP/GIF up to 4 MB. |
+| **Search** | `Ctrl/⌘ + K` command palette across contacts, companies and deals. |
+| **Settings** | Rename workspace, connection status for database/storage, restore sample data, or delete all workspace data. |
+
+---
+
+## 2. Stack
+
+| Layer | Technology |
+| --- | --- |
+| Build / dev server | Vite 8 with `@cloudflare/vite-plugin` (runs the real Worker in Miniflare during `dev`) |
+| UI | React 19, React Router 8, Tailwind CSS 4 (`@theme` tokens), `motion` for transitions, `lucide-react` icons, `@dnd-kit` for the deal board |
+| Data fetching | TanStack Query 5 (queries + mutations with key invalidation) |
+| API | Hono 4 on a Cloudflare Worker (`src/worker/index.ts`) |
+| Database | Cloudflare D1, schema created on demand (`src/worker/db.ts`) |
+| Object storage | Cloudflare R2, binding `FILES` |
+| Auth | None — a single local workspace owner plus a same-origin guard |
+| Language | TypeScript, strict mode, `noUnusedLocals`/`noUnusedParameters` |
+| Tests | `bun:test` against the request guard (`tests/auth.test.ts`) |
+| Hosting | Cloudflare Workers + static assets (`wrangler deploy`); `deploy.json` is an optional prebuilt upload manifest |
+
+---
+
+## 3. Getting started
+
+### Prerequisites
+
+- Node 20+ and a package manager (the repo carries a `bun.lock`, but npm works too).
+- No local Cloudflare account is needed for `dev`: `@cloudflare/vite-plugin` runs Miniflare and creates the `DB`/`FILES` bindings from `wrangler.jsonc`.
+
+### Install and run
+
+```sh
+bun install          # or: npm install --no-package-lock
+npm run migrate      # create/upgrade the local D1 schema (migrations/*.sql)
+bun run dev          # or: npm run dev   → http://localhost:5173
+```
+
+The Worker attaches the workspace owner (`local-user`, "Alex Morgan") to every request, so the app opens directly into the UI and seeds a sample workspace on first load. There is no sign-in screen and no session to manage.
+
+### Scripts
+
+| Command | Description |
+| --- | --- |
+| `dev` | `vite --host 0.0.0.0` — SPA + Worker + local D1/R2 on port 5173 |
+| `build` | `vite build` (emits `dist/client` and `dist/crm/index.js`), then `scripts/postbuild.mjs` strips hidden files and `*.map` from `dist/` |
+| `migrate` | `node scripts/migrate.mjs` — applies pending `migrations/*.sql` to the local D1 |
+| `migrate:remote` | same runner against the deployed D1 (needs wrangler auth) |
+| `preview` | `vite preview` (static assets only; no Worker) |
+| `typecheck` | `tsc --noEmit` |
+| `test` | `bun test tests` |
+
+> `tests/auth.test.ts` imports from `bun:test`, so the test script needs Bun. Typecheck and build run fine on Node.
+
+---
+
+## 4. Project structure
+
+```
+.
+├── index.html                  # SPA entry, mounts /src/main.tsx
+├── package.json
+├── vite.config.ts              # react + tailwind + cloudflare plugins, port 5173
+├── wrangler.jsonc              # Worker config: main, compatibility date, DB/FILES bindings
+├── deploy.json                 # optional prebuilt upload manifest (dist/crm + dist/client)
+├── tsconfig.json
+├── migrations/
+│   └── 0001_baseline.sql       # full schema, applied by npm run migrate
+├── scripts/
+│   ├── migrate.mjs             # applies migrations/*.sql to local or remote D1
+│   └── postbuild.mjs           # cleans dist/ before upload
+├── public/
+│   └── favicon.svg
+├── src/
+│   ├── main.tsx                # createRoot + StrictMode
+│   ├── styles.css              # Tailwind theme tokens, base layer, utilities
+│   ├── shared/
+│   │   └── types.ts            # contract shared by Worker and app
+│   ├── worker/
+│   │   ├── index.ts            # Hono app, route mounting, onError/notFound
+│   │   ├── env.ts              # Env bindings + Hono Variables/AppContext
+│   │   ├── auth.ts             # workspace owner, same-origin guard, privateJson
+│   │   ├── db.ts               # schema, ensureSchema, requireDb, mappers, SELECT fragments
+│   │   ├── seed.ts             # sample companies/contacts/deals/tasks/notes
+│   │   └── routes/
+│   │       ├── workspace.ts    # /me, workspace CRUD, overview, search
+│   │       ├── contacts.ts
+│   │       ├── companies.ts
+│   │       ├── deals.ts
+│   │       ├── tasks.ts
+│   │       ├── activities.ts
+│   │       └── files.ts        # uploads, downloads, avatars
+│   └── app/
+│       ├── App.tsx             # QueryClient, Router, setup gate
+│       ├── components/
+│       │   ├── Shell.tsx       # sidebar, mobile nav, ⌘K hook
+│       │   ├── CommandPalette.tsx
+│       │   ├── ui.tsx          # Button, Input, Badge, Dialog, Drawer, Menu, Toast, Avatar…
+│       │   ├── forms.tsx       # contact/company/deal/task forms
+│       │   ├── records.tsx     # ActivityFeed, NoteComposer, FilesPanel
+│       │   └── charts.tsx      # bar chart, stage bars, sparkline
+│       ├── lib/
+│       │   ├── api.ts          # fetch wrapper, ApiError, query + mutation hooks
+│       │   ├── format.ts       # money, dates, relative time
+│       │   └── cx.ts           # class name join
+│       └── pages/
+│           ├── Overview.tsx    Contacts.tsx     ContactDetail.tsx
+│           ├── Companies.tsx   CompanyDetail.tsx
+│           └── Deals.tsx       Tasks.tsx        Settings.tsx
+└── tests/
+    └── auth.test.ts
+```
+
+---
+
+## 5. Architecture
+
+```
+Browser (React SPA, TanStack Query)
+   │  same-origin fetch  /api/*
+   ▼
+Cloudflare Worker  (src/worker/index.ts — a Hono app)
+   ├─ GET /api/health                               (public)
+   └─ /api/* sub-app: requireUser → requireDb → route
+        requireUser: attach LOCAL_USER + refuse cross-origin mutations
+        requireDb:   503 when DB is missing, ensureSchema() once per isolate
+   ├─ D1  (env.DB)      SQL, rows scoped by owner_sub
+   └─ R2  (env.FILES)   objects under <owner_sub>/<uuid>
+   │
+   └─ fallback: env.ASSETS.fetch(request)  → SPA (single-page-application routing)
+```
+
+- **One deployment unit.** `wrangler.jsonc` sets `run_worker_first: true`, so `/api/*` hits the Worker and everything else falls through to static assets. The `notFound` handler does the same for unknown paths, which gives client-side routes their SPA fallback.
+- **Versioned migrations.** `migrations/*.sql` own the schema, applied with `npm run migrate` (local) or `npm run migrate:remote` and recorded in `schema_migrations`. The Worker performs no DDL: `requireDb` compares the applied version with `SCHEMA_VERSION`, memoised per isolate in a `WeakMap`, and answers `503 migration_required` when the database is behind. Never edit an applied migration; add the next number.
+- **Bindings are optional by design.** `Env.DB` and `Env.FILES` are optional in types; a missing DB returns `503 database_missing`, a missing bucket a `503 storage_missing` for file routes, and the UI shows the setup screen instead of crashing.
+
+---
+
+## 6. Data model
+
+All tables carry `owner_sub` (the workspace owner id) and every query filters on it. Ids are UUIDs (`crypto.randomUUID()`); timestamps are epoch milliseconds except `close_date` (ISO `YYYY-MM-DD`).
+
+### `workspaces`
+| Column | Type | Notes |
+| --- | --- | --- |
+| `owner_sub` | TEXT PK | |
+| `name` | TEXT | Editable in Settings |
+| `seeded_at` | INTEGER | When sample data was inserted |
+| `created_at` | INTEGER | |
+
+### `companies`
+`id` PK, `owner_sub`, `name`, `domain`, `industry`, `size`, `location`, `hue` (derived from name, used for the colour mark), `created_at`, `updated_at`.
+Indexes: `(owner_sub, name)`.
+
+### `contacts`
+`id` PK, `owner_sub`, `company_id`, `first_name`, `last_name`, `email`, `phone`, `title`, `status` (`lead | active | customer | churned`), `avatar_key` (R2 key), `hue`, `last_activity_at`, `created_at`, `updated_at`.
+Indexes: `(owner_sub, last_activity_at DESC)`, `(owner_sub, company_id)`.
+
+### `deals`
+`id` PK, `owner_sub`, `title`, `company_id`, `contact_id`, `value` (integer, whole currency units), `stage` (`lead | qualified | proposal | negotiation | won | lost`), `position` (REAL, orders cards within a stage), `close_date`, `created_at`, `updated_at`.
+Index: `(owner_sub, stage, position)`.
+
+### `activities`
+`id` PK, `owner_sub`, `kind` (`note | call | email | meeting | stage | file | created`), `body`, `contact_id`, `deal_id`, `company_id`, `created_at`.
+Indexes on `(owner_sub, created_at DESC)`, `(owner_sub, contact_id, created_at DESC)`, `(owner_sub, deal_id, created_at DESC)`.
+
+### `tasks`
+`id` PK, `owner_sub`, `title`, `due_at`, `done_at` (NULL = open), `contact_id`, `deal_id`, `created_at`.
+
+### `files`
+`id` PK, `owner_sub`, `key` (R2 object key), `name`, `size`, `mime`, `contact_id`, `deal_id`, `company_id`, `created_at`.
+
+**Relationships and deletes:** no foreign keys are declared. Deleting a contact nulls `tasks.contact_id` / `deals.contact_id` and deletes its activities and file rows (plus R2 objects). Deleting a company nulls references on contacts, deals and activities. Deleting a deal does the same for its activities and files.
+
+---
+
+## 7. API reference
+
+Base path `/api`. All responses are JSON unless a file is streamed. Every `/api/*` response carries `Cache-Control: private, no-store`.
+
+### Public
+
+| Method | Path | Response |
+| --- | --- | --- |
+| `GET` | `/api/health` | `{ ok: true }` |
+
+### Workspace routes (`requireUser` + `requireDb`)
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/me` | `{ user, workspace, capabilities }`; creates the workspace and seeds sample data on first call |
+| `PATCH` | `/api/workspace` | `{ name }` (≤ 60 chars) |
+| `POST` | `/api/workspace/reset` | Clears then re-seeds sample data |
+| `DELETE` | `/api/workspace/data` | Deletes every record in the workspace |
+| `GET` | `/api/overview` | KPIs, `revenueSeries` (6 months), `stageTotals`, `recentActivity` (8), `upcomingTasks` (6) |
+| `GET` | `/api/search?q=` | Grouped, up to 5 contacts, 5 companies, 5 deals |
+| `GET` | `/api/search?type=contacts\|companies\|deals&q&page&pageSize` | "View all" mode: `Page` of one type |
+| `GET` | `/api/contacts?q&status&companyId&sort=activity\|name&page&pageSize` | `Page<Contact>` (default 25, max 100) |
+| `GET` | `/api/contacts/:id` | `{ contact, activities, activityTotal, deals, files }` |
+| `POST` | `/api/contacts` | `firstName` required; logs a `created` activity |
+| `PATCH` | `/api/contacts/:id` | Partial update (fields omitted are preserved) |
+| `DELETE` | `/api/contacts/:id` | Cascades as described above, deletes R2 files |
+| `GET` | `/api/companies?q&sort=name\|recent&page&pageSize` | `Page<Company>` with `contactCount`, `dealCount`, `openValue` |
+| `GET` | `/api/companies/:id` | `{ company, contacts, deals, activities, activityTotal }` |
+| `POST` `PATCH` `DELETE` | `/api/companies[/:id]` | `name` required on create; delete nulls references |
+| `GET` | `/api/deals?perStage=` | Board: `{ items, hasMore: {stage: bool}, perStage }` (60 default, 200 max per stage) |
+| `GET` | `/api/deals?stage=&cursor=&limit=` | One column: `{ items, nextCursor }`, cursor is `<position>\|<id>` |
+| `GET` | `/api/deals?view=list&page&pageSize` | `Page<Deal>` ordered by `updated_at` (50 default) |
+| `GET` | `/api/deals/:id` | `{ deal, activities, activityTotal, files }` |
+| `POST` | `/api/deals` | `title` required; new cards go to the top of the stage |
+| `PATCH` | `/api/deals/:id` | Partial; a stage change appends a `stage` activity. Move mode: send `{ stage, afterId, beforeId, version }` and the server computes the position between those neighbours, rebalancing the stage when the gap is too small. A stale `version` or a vanished neighbour returns `409` with the current deal (`stale_write`, `neighbour_moved`, `invalid_neighbour`) |
+| `DELETE` | `/api/deals/:id` | Cascades activities, files, task links |
+| `GET` | `/api/tasks?status=open\|done\|all&q&contactId&dealId&page&pageSize` | `Page<Task>`: open first, then due date |
+| `GET` | `/api/activities?contactId\|dealId\|companyId&page&pageSize` | `Page<Activity>`; one filter is required (400 otherwise) |
+| `POST` `PATCH` `DELETE` | `/api/tasks[/:id]` | `PATCH` accepts `{ done: boolean }` to set/clear `done_at` |
+| `POST` | `/api/activities` | `{ kind, body, contactId?, dealId? }`; bumps `last_activity_at` |
+| `DELETE` | `/api/activities/:id` | |
+| `POST` | `/api/files` | multipart: `file` + one of `contactId`/`dealId`/`companyId`; ≤ 10 MB |
+| `GET` | `/api/files/:id` | Streams the object; `?download` forces `attachment` |
+| `DELETE` | `/api/files/:id` | Deletes the row and the R2 object |
+| `PUT` | `/api/files/avatar/:contactId` | multipart `file`; images only, ≤ 4 MB; replaces the previous avatar |
+| `GET` | `/api/files/avatar/:contactId` | Streams the avatar (`private, max-age=300`) |
+
+### Errors
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Validation failure (`{ error: '…' }`) |
+| `403` | Mutation from a foreign/absent Origin |
+| `404` | Record not found |
+| `503` | `database_missing`, `storage_missing`, `migration_required` (run `npm run migrate`), `schema_check_failed` — the app renders the setup screen |
+
+---
+
+## 8. Security model
+
+There is no authentication. `requireUser` attaches `LOCAL_USER` (`sub: 'local-user'`) to every request, and that id is the only tenancy boundary.
+
+Rules enforced in code:
+
+- **Ownership.** Every statement filters `owner_sub = c.get('user').sub`; ids used in queries come from that user, never from the client.
+- **Same-origin mutations.** `requireUser` rejects non-GET/HEAD requests when the `Origin` header is missing or does not match the request origin → `403`.
+- **Private caching.** `privateJson()` and the `requireUser` middleware set `Cache-Control: private, no-store`; file responses do the same (`avatars: private, max-age=300`).
+- **Files addressed by row id.** R2 keys are `<owner_sub>/<uuid>` (avatars `<owner_sub>/avatars/<contactId>/<uuid>`), and a download first looks up the D1 row — a key is never accepted from the client. Responses set `X-Content-Type-Options: nosniff` and a sanitised `Content-Disposition` filename.
+- **Input hygiene.** Server-side trimming, length caps and enum validation on every write; search terms strip `%` and `_`; all SQL is parameterised.
+- **Error handling.** `app.onError` logs and returns a generic 500; no stack traces or SQL reach the client.
+
+Because anyone who can reach the deployment shares the workspace, treat it as an internal tool. Add real authentication (and keep the `owner_sub` filtering) before exposing it publicly.
+
+---
+
+## 9. Frontend notes
+
+- **Gate.** `App.tsx`'s `Gate` resolves `/api/me` first: loading → spinner, error/`503` → `SetupNeeded`, success → routed app inside `Shell`.
+- **Routes.** `/`, `/contacts`, `/contacts/:id`, `/companies`, `/companies/:id`, `/deals`, `/tasks`, `/settings`; unknown paths redirect to `/`. The selected deal is a `?deal=<id>` search param so the drawer is shareable.
+- **Server state.** All data comes from `src/app/lib/api.ts`. `api<T>()` prefixes `/api`, sends same-origin credentials, and throws `ApiError` with status/message/code. Mutations run through `useApiMutation(run, invalidates)` which invalidates the listed query keys on success.
+- **Design tokens.** `src/styles.css` defines the palette, radii, shadows and Inter as `@theme` tokens (`bg`, `surface`, `line`, `fg`, `muted`, `accent`, `success`, `warning`, `danger`, `info`). A global rule applies `corner-shape: squircle`; add `round` for true circles.
+- **Primitives.** `components/ui.tsx` holds Button, Input/Field, Badge, Avatar, CompanyMark, Dialog, Drawer, Menu, Toast, Spinner, Skeleton, EmptyState, PageHeader, ConfirmDialog. Reuse them rather than styling ad hoc.
+- **Keyboard.** `Ctrl/⌘ + K` opens the command palette from anywhere in the shell.
+
+---
+
+## 10. Configuration
+
+### `wrangler.jsonc`
+
+- `main`: `src/worker/index.ts`, `compatibility_date`: `2026-09-29`
+- `assets`: binding `ASSETS`, `not_found_handling: single-page-application`, `run_worker_first: true`
+- `d1_databases`: binding `DB`, database name `crm` — the committed `database_id` is a placeholder
+- `r2_buckets`: binding `FILES`, bucket `crm-files`
+- `observability`: enabled
+
+To point the app at real resources:
+
+```sh
+wrangler d1 create crm            # copy the returned id into wrangler.jsonc
+wrangler r2 bucket create crm-files
+```
+
+No environment variables are required. Local dev uses Miniflare's on-disk state under `.wrangler/`.
+
+---
+
+## 11. Deploying
+
+```sh
+bun run build          # dist/client + dist/crm/index.js, maps stripped by postbuild
+npm run migrate:remote # apply pending migrations to the deployed D1 (after a backup)
+npx wrangler deploy    # builds from src/ and uploads with the assets config
+```
+
+Deploy order: back up the database, migrate, deploy, smoke test. Deploying before migrating is safe to fail loudly — the app returns `503 migration_required` rather than 500s. `wrangler deploy` reads `wrangler.jsonc`, so the real D1 database id and R2 bucket must exist first (see above). Alternatively, `deploy.json` describes a prebuilt upload: `dist/crm/index.js` as the Worker module plus `dist/client` as assets with SPA routing, for pipelines that accept a JSON manifest.
+
+---
+
+## 12. Testing
+
+```sh
+bun test tests
+```
+
+`tests/auth.test.ts` covers the request guard: every request is handled as `LOCAL_USER` and answers `private, no-store`; mutations from a foreign, `null` or absent `Origin` get `403` while the app's own origin is accepted; and `isSameOriginRequest` compares against the request URL rather than a client-supplied host.
+
+The UI and file routes have no automated tests.
+
+---
+
+## 13. Known notes and gotchas
+
+- **Windows path fix in `scripts/postbuild.mjs`.** The dist URL is resolved with `fileURLToPath(new URL('../dist', import.meta.url))`. Using `.pathname` instead yields `/D:/…`, which Node resolves to `D:\D:\…` and crashes the cleanup step with `ENOENT` after a successful compile. Already fixed here.
+- **Bun on Windows.** The npm-published Bun binary may refuse to run on some Windows builds; `npm install --no-package-lock` keeps `bun.lock` untouched and everything except `bun test` works.
+- **Blocked install scripts.** npm 12 may skip `workerd`/`esbuild` postinstalls unless approved (`npm install-scripts approve <pkg>`). The platform binaries ship as optional dependencies, so dev/build still work; approve them if Miniflare fails to start.
+- **Chunk size warning.** The main client bundle is ~583 kB (gzip ~181 kB); Vite warns above 500 kB. Cosmetic — split routes with dynamic `import()` if it matters.
+- **Vite `preview` has no API.** It serves the built SPA only; use `dev` (Miniflare) or a deployed Worker to exercise the API.
+- **Schema changes.** Add a new `migrations/000N_name.sql`, run `npm run migrate`, and bump `SCHEMA_VERSION` in `src/worker/db.ts` to the same number. Never edit an applied migration — `0001` is `IF NOT EXISTS` throughout and will not fix drift.
+- **Single workspace.** There is no team, sharing, account or invitation model — all records belong to one `owner_sub`.

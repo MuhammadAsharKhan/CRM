@@ -1,0 +1,109 @@
+# Architecture decisions
+
+Format: decision, options considered, reason, date.
+
+## D-001 — Versioned SQL migrations instead of request-time schema creation
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 2
+
+**Decision.** The schema is owned by `migrations/*.sql`, numbered from `0001_baseline.sql`, applied by `scripts/migrate.mjs` and recorded in a `schema_migrations` table. The Worker no longer creates or alters tables; it only verifies that the applied version is at least `SCHEMA_VERSION` (`src/worker/db.ts`) and returns `503 migration_required` otherwise.
+
+**Options.**
+
+1. Keep `ensureSchema()` (batched `CREATE TABLE IF NOT EXISTS` on first request per isolate). Zero tooling, but it cannot add columns or indexes to existing tables, has no ordering, no record of what ran, no rollback story, and executes DDL on a user request.
+2. Versioned SQL files + a runner over `wrangler d1 execute` (chosen). Works with the existing wrangler dependency, no new packages, same path for local Miniflare and deployed D1, and each file is reviewable SQL.
+3. A migration library (Drizzle/Prisma/kysely). Adds a dependency, a schema DSL and a build step; rejected because the project has no ORM and the SQL surface is small.
+
+**Consequences.**
+
+- Deploying code without migrating returns 503 with a clear message instead of "no such table" 500s.
+- Local development needs one extra step (`npm run migrate`); the failure mode is explicit and self-correcting.
+- `SCHEMA_VERSION` in code and the newest migration must be bumped together; there is no automated check yet (candidate for CI).
+- Existing databases are safe: every statement in `0001_baseline.sql` is `IF NOT EXISTS`, and the runner records it as applied.
+
+## D-002 — Runner shells out to `wrangler` rather than talking to D1 directly
+
+**Date:** 2026-11-14 · **Status:** accepted
+
+**Reason.** `wrangler d1 execute` is the supported path for both local (`--local`, Miniflare state) and remote D1, so local and production migrations run identical SQL through identical tooling. It also keeps the runner dependency-free (Node built-ins only). Trade-off: it needs `wrangler` installed and (for `--remote`) an authenticated account, and it shells a command string, so arguments are quoted.
+
+## D-003 — Referential integrity: application-level cascades, not foreign keys
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 3
+
+**Decision.** Keep the delete semantics in the route handlers and verify them with `scripts/dev/orphan-check.sql`. Do not add SQL foreign keys.
+
+**Options.**
+
+1. **Add `FOREIGN KEY` constraints with `ON DELETE` actions.** Rejected for three reasons: (a) SQLite cannot `ALTER TABLE … ADD CONSTRAINT`, so every table (7 tables, 300k+ rows in the measurement fixture) would need a full rebuild migration with copy-and-swap; (b) the required actions are already mixed — contact delete nulls deal/task links but *deletes* activities and files, deal delete nulls task links but deletes activities/files — expressible, but subtle; (c) files also require deleting R2 objects, which no SQL constraint can do, so the application path is unavoidable regardless.
+2. **Application-level cascades + detection queries** (chosen). The routes already implement the cascades in single `db.batch()` calls, so behaviour stays identical with no data migration. `scripts/dev/orphan-check.sql` makes integrity observable and can run locally or against a deployed database.
+
+**Consequences.**
+
+- Integrity depends on every future code path doing the right thing; the orphan check is the safety net and should run in CI and before/after releases.
+- The check already catches a real gap: **B-05** — deleting a company leaves `files` rows (and their R2 objects) pointing at the removed company. Detected, not yet fixed.
+- If FKs are ever wanted, they must arrive with a table-rebuild migration and R2-aware cleanup anyway; this decision does not block that.
+
+## D-004 — Index set chosen from measured query plans
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 3
+
+**Decision.** Add exactly five indexes in `0002_query_plan_indexes.sql`, each tied to a query whose plan was measured at 10k/50k/20k/50k/200k rows: contacts name order, deals by company, tasks by the list's expression ordering, contacts by `created_at`, and deals by stage + close date (covering `value`).
+
+**Options.**
+
+1. Add an index for every slow-looking query (companies list, tasks list, all overview aggregates, search sorts). Rejected: each index taxes every insert/update, and several would not change a plan at all.
+2. Add only indexes that change a measured plan and improve a measured time (chosen). 9 of the 22 measured queries improved, 2 target queries did not (Q18 planner choice, Q12 `LIKE`).
+3. No indexes; rewrite queries only. Rejected: sorting 50k rows in JS/SQL still requires either an index or pagination work that belongs to Step 4.
+
+**Consequences.**
+
+- Write cost on `contacts`, `deals`, `tasks` is higher; not measured under write load yet.
+- `deals(owner_sub, company_id, stage, value)` is deliberately wide: it makes the companies-list subqueries covering, which took Q6 from 1023 ms to 2 ms.
+- The tasks index uses expressions (`done_at IS NOT NULL`, `due_at IS NULL`); it must be re-validated if the list's `ORDER BY` changes, and it is why Q9 can be fast without touching the query.
+- Rejected on evidence: a partial task-order index (never chosen by the planner), `deals(owner_sub, updated_at)` (5 ms sort, `LIKE` still scans), and FTS5 pending a D1 feasibility test.
+- Q18 remains at ~260 ms and needs a query change, not another index.
+
+## D-005 — Pagination contract and per-stage Kanban loading
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 4
+
+**Decision.** One shared contract for every list: `{ items, total, page, pageSize, hasMore }` produced by `src/shared/pagination.ts`, with `MAX_PAGE_SIZE = 100` enforced server-side. The deal board drops the 500-row cap in favour of a per-stage window (`perStage`, default 60) plus cursor pages per column.
+
+**Options for the board.**
+
+1. Keep one flat `GET /deals?limit=N` and paginate the list globally. Rejected: a Kanban needs cards from all six stages at once; a global page mixes stages and empties columns unpredictably.
+2. Six parallel `GET /deals?stage=X` calls on load. Rejected: six round trips for the first paint and six independent loading states.
+3. One query with `ROW_NUMBER() OVER (PARTITION BY stage ORDER BY position, id)` filtered to `rn <= perStage`, plus a per-stage cursor endpoint for "show more" (chosen). One round trip, bounded work, no silent truncation, and `hasMore` tells the UI which columns can load more.
+
+**Cursor design.** The cursor is `<position>|<id>` and the page uses `(position, id) > (?, ?)`, so it is keyset pagination: stable under inserts, no `OFFSET` scan, and no duplicate/skipped rows while dragging. Ordering inside a stage is `position ASC, id ASC`; the old `updated_at DESC` tiebreak was dropped so the order is deterministic and cursor-compatible.
+
+**Consequences.**
+- "Show more" per column resets whenever a mutation invalidates the board (drag, create, delete), so the visible slice stays consistent with the server.
+- List view paginates by `updated_at DESC` independently of the board slice.
+- `total` is returned for page/list endpoints; for the board only `hasMore` per stage is returned (a full per-stage count would be a second aggregate per request).
+- Board header totals describe **loaded** cards, and the UI says "loaded" rather than implying a full total.
+
+## D-006 — Safe Kanban ordering
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 5
+
+**Decision.** The client never sends a position. A move is `{ stage, afterId, beforeId, version }`: the server resolves the two neighbours, computes the position between them inside the `UPDATE` statement, and bumps `deals.version`. A `version` mismatch, a missing neighbour or a neighbour in another stage returns `409` with the current deal; nothing is written.
+
+**Options considered.**
+
+1. Client computes the midpoint (what Step 4 shipped). Rejected: two clients appending after the same card both pick `anchor + 1024` and the ordering depends on a tiebreak nobody controls.
+2. Recompute the whole stage on every move (dense integers). Rejected: writes N rows per drag, and concurrent drags still overwrite each other's numbering.
+3. Sparse `REAL` positions with midpoint insertion, computed server-side and rebalanced only when the gap gets tight (chosen). Cheap, stable in normal use, and the expensive path is rare.
+
+**Why the position is computed inside the UPDATE.** Reading the neighbours and then writing in a second statement is a race: both requests read the same `anchor + 1024` and write the same value. `MOVE_POSITION_SQL` is a scalar subquery in the `SET` clause, so the neighbour read and the write are one statement and D1's serialized execution gives each move a distinct number. Measured: 8 simultaneous appends produced 8 unique, ordered positions.
+
+**Rebalancing.** `rebalanceIfTight` runs after a move and renumbers the stage to 1024, 2048, … when two adjacent positions are closer than `MIN_GAP = 1e-3`. Tested by inserting 22 cards into the same shrinking gap: order stayed correct, positions stayed unique, and renumbering fired before the gap collapsed.
+
+**Concurrency contract.** `version` protects the card being moved (two people dragging the same card: the second gets `409` and a refresh). It cannot protect a neighbour that someone else moved in the same instant; that case is caught by the neighbour lookup (`neighbour_moved`) or resolved by the tiebreak, and the client refetches on any `409`.
+
+**Consequences.**
+- `deals.version` is new (migration 0003, schema version 3). `mapDeal` exposes it and every board row carries it.
+- The legacy absolute `position` in `PATCH` still works for the deal form and seed scripts, but the board only uses move mode.
+- A rebalance rewrites positions for one stage, so `updated_at` does not change (only `position`) and cursor pagination keyset order stays valid because it is re-derived per request.
+- `409` bodies include the fresh deal so the UI can merge instead of guessing; the board currently discards the optimistic preview and refetches.
