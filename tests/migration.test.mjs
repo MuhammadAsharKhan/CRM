@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const persist = mkdtempSync(join(tmpdir(), 'crm-migrate-test-'))
+const dbDir = join(persist, 'v3')
+
+after(() => rmSync(persist, { recursive: true, force: true }))
+
+const wranglerBin = join(root, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
+
+function run(args) {
+  // No shell: the SQL argument contains spaces and quotes that a shell would split.
+  return spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8' })
+}
+
+function migrate() {
+  return run(['scripts/migrate.mjs', '--persist-to', persist])
+}
+
+function d1(sql) {
+  return run([wranglerBin, 'd1', 'execute', 'crm', '--local', '--persist-to', persist, '--json', '--command', sql])
+}
+
+function query(sql) {
+  const result = d1(sql)
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  const start = output.indexOf('[')
+  assert.notEqual(start, -1, `wrangler returned no JSON: ${output.slice(0, 400)}`)
+  return JSON.parse(output.slice(start))[0].results
+}
+
+test('every migration file has a unique, ordered version', () => {
+  const files = readdirSync(join(root, 'migrations')).filter((file) => file.endsWith('.sql')).sort()
+  const versions = files.map((file) => Number(file.slice(0, 4)))
+  assert.ok(versions.length >= 5, 'expected the full migration set')
+  assert.deepEqual(versions, [...new Set(versions)], 'versions are unique')
+  assert.deepEqual(versions, [...versions].sort((a, b) => a - b), 'filenames sort in version order')
+})
+
+test('migrating a fresh database creates the schema and records every version', () => {
+  const first = migrate()
+  assert.equal(first.status, 0, first.stderr)
+  assert.match(first.stdout, /Applied 5 migration\(s\)/)
+
+  const versions = query('SELECT version FROM schema_migrations ORDER BY version')
+  assert.deepEqual(
+    versions.map((row) => row.version),
+    [1, 2, 3, 4, 5],
+  )
+
+  const tables = query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((row) => row.name)
+  for (const table of ['activities', 'companies', 'contacts', 'deals', 'files', 'idempotency_keys', 'rate_limits', 'schema_migrations', 'tasks', 'workspaces']) {
+    assert.ok(tables.includes(table), `missing table ${table} (have ${tables.join(', ')})`)
+  }
+
+  const indexes = query("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").map((row) => row.name)
+  assert.ok(indexes.length >= 5, `expected the performance indexes, found ${indexes.length}`)
+  void dbDir
+})
+
+test('re-running migrations is a no-op', () => {
+  const second = migrate()
+  assert.equal(second.status, 0, second.stderr)
+  assert.match(second.stdout, /Schema up to date/)
+
+  const versions = query('SELECT version FROM schema_migrations')
+  assert.equal(versions.length, 5, 'no version applied twice')
+})
+
+test('a seeded copy keeps its rows after another migrate run', () => {
+  const companyId = `mig-${Date.now()}`
+  d1(`INSERT INTO companies (id, owner_sub, name, hue, created_at, updated_at) VALUES ('${companyId}', 'local-user', 'Migration Test Co', 1, 1, 1)`)
+
+  assert.equal(migrate().status, 0)
+  const rows = query(`SELECT name FROM companies WHERE id = '${companyId}'`)
+  assert.equal(rows.length, 1, 'the row survives a migrate run')
+  assert.equal(rows[0].name, 'Migration Test Co')
+})

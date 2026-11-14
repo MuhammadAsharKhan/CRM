@@ -332,12 +332,26 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-bun test tests
+npm test          # 54 tests: starts the Worker dev server on :5299, runs node:test
+npm run test:unit # migrations only, no server
 ```
 
-`tests/auth.test.ts` covers the request guard: every request is handled as `LOCAL_USER` and answers `private, no-store`; mutations from a foreign, `null` or absent `Origin` get `403` while the app's own origin is accepted; and `isSameOriginRequest` compares against the request URL rather than a client-supplied host.
+`scripts/test.mjs` applies migrations, boots `vite` on `127.0.0.1:5299`, runs `node --test` serially against that live Worker, then tears the server down and forwards the exit code. `bun test` is gone: Bun is only a package installer here and its test runner does not work on Windows.
 
-The UI and file routes have no automated tests.
+| File | Covers |
+| --- | --- |
+| `tests/auth.test.mjs` | one owner per workspace, `private, no-store`, same-origin mutations (`403` for missing/foreign/`null` origin), public health, `404 not_found`, security headers, no CORS grant |
+| `tests/crud.test.mjs` | create → read → list → update → delete for companies, contacts, deals, tasks and activities; idempotent deletes |
+| `tests/relationships.test.mjs` | contact delete unlinks deals/tasks; company delete unlinks contacts/deals; task survives a deal delete |
+| `tests/uploads.test.mjs` | magic-byte typing, mislabelled image refusal, attachment disposition, 10 MB cap, avatar replacement, delete |
+| `tests/validation.test.mjs` | required fields, length caps, email/enum/date parsing, number bounds, mass-assignment, idempotency replay |
+| `tests/pagination.test.mjs` | window + total, `pageSize` cap, negative page, empty page, sorting, filters, board slices, cursors |
+| `tests/ordering.test.mjs` | server-owned positions, stale `409`, invalid neighbour, cross-stage moves, concurrent moves, gap rebalancing |
+| `tests/migration.test.mjs` | unique versions, fresh-database apply, idempotent re-run, seeded rows survive |
+
+Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.
+
+CI (`.github/workflows/ci.yml`) runs install → typecheck → build → `npm test` → `npm run audit` on every push to `main` and on pull requests.
 
 ---
 

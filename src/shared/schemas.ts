@@ -120,6 +120,8 @@ export function parseCompany(body: unknown, mode: 'create' | 'update'): Parsed<C
 
   const name = str(raw.name, fields, 'name', { max: 120, required: mode === 'create' })
   if (name !== undefined) value.name = name
+  // `str` only sees a missing key as "absent", so create mode has to require it here.
+  else if (mode === 'create') fields.name ??= 'Required.'
 
   for (const [key, max] of [
     ['domain', 120],
@@ -158,6 +160,7 @@ export function parseDeal(body: unknown, mode: 'create' | 'update'): Parsed<Deal
 
   const title = str(raw.title, fields, 'title', { max: 120, required: mode === 'create' })
   if (title !== undefined) value.title = title
+  else if (mode === 'create') fields.title ??= 'Required.'
 
   if (raw.value !== undefined) {
     const amount = Number(raw.value)
@@ -218,6 +221,7 @@ export function parseTask(body: unknown, mode: 'create' | 'update'): Parsed<Task
 
   const title = str(raw.title, fields, 'title', { max: 160, required: mode === 'create' })
   if (title !== undefined) value.title = title
+  else if (mode === 'create') fields.title ??= 'Required.'
 
   if (raw.dueAt !== undefined) {
     if (raw.dueAt === null) value.dueAt = null
@@ -257,6 +261,7 @@ export function parseActivity(body: unknown): Parsed<ActivityPayload> {
   const raw = asRecord(body)
   const fields: FieldErrors = {}
   const text = str(raw.body, fields, 'body', { max: 2000, required: true })
+  if (text === undefined) fields.body ??= 'Required.'
   if (raw.kind !== undefined && !ACTIVITY_KINDS.includes(raw.kind as never)) {
     fields.kind = `Must be one of ${ACTIVITY_KINDS.join(', ')}.`
   }

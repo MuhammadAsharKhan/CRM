@@ -205,3 +205,23 @@ Format: decision, options considered, reason, date.
 - A shared module imported by both a page and a component (like the activity icon map) collapses the split, so shared presentation helpers belong in `lib/`, not in a page.
 - `ErrorState` is status-driven, not role-driven: no-permission rendering exists and is reachable only once accounts and roles arrive.
 - Nothing retries automatically on error; the user gets an explicit button, which keeps a broken endpoint from spinning.
+- Board columns that are genuinely empty say “No deals” instead of rendering a blank strip.
+
+## D-012 — node:test against a live Worker, and one CI workflow
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 10
+
+**Decision.** The suite is `node:test` (Node 24, zero dependencies) run by `scripts/test.mjs`, which migrates the local D1 database, boots the real Worker through `vite` on port 5299, runs the files serially against `CRM_URL`, then kills the server tree and forwards the exit code. `.github/workflows/ci.yml` runs install, typecheck, build, `npm test` and `npm run audit`.
+
+**Options.**
+
+1. `bun test` (what `package.json` had). Bun is only an installer here and its test binary does not run on this Windows machine, so the suite could not be executed at all — the worst possible property for a test suite.
+2. Vitest + `@cloudflare/vitest-pool-workers` — idiomatic for Workers and fast, but a new toolchain and its own config to debug for the same coverage the HTTP surface already gives.
+3. `node:test` with a live server (**chosen**): no new dependencies, exercises the real Worker, D1 and R2 bindings (not mocks), and runs identically on Windows and Linux.
+
+**Consequences.**
+- Migration tests dominate the runtime (~55 s of ~97 s) because each `wrangler d1` call spawns a process; acceptable for a suite this size.
+- Tests share one local database, so they must clean up after themselves and run serially (`--test-concurrency=1`). They use unique markers and `after()` hooks.
+- The Worker's own real bindings are tested, so a broken binding or migration fails the suite — but a production-only difference (real Cloudflare edge, R2 consistency) is still out of reach.
+- Dev-server CORS is disabled (`server.cors: false`) so the browser dev environment matches the Worker, which never emits `Access-Control-Allow-*`. That changed one header assertion from “true in prod, false in dev” into something testable.
+- There is no coverage threshold and no browser/E2E layer; those belong to a later step.

@@ -1,4 +1,4 @@
-name: security
+name: ci
 
 on:
   push:
@@ -27,6 +27,11 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # Starts the Worker dev server on :5299, applies migrations, then runs
+      # node:test against it (see scripts/test.mjs).
+      - name: Tests
+        run: npm test
 
       - name: Dependency audit (high/critical)
         run: npm run audit

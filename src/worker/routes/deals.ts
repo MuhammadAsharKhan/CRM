@@ -320,11 +320,13 @@ deals.patch('/:id', async (c) => {
   const t = now()
   // A move computes its position inside the UPDATE, so neighbours are read and the
   // new value is written atomically; a plain edit keeps the stored position.
+  // The version guard lives in the WHERE clause too: the check above can lose a race
+  // with a concurrent writer, this one cannot.
   const updateSql = isMove
     ? `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, value = ?, stage = ?, position = ${MOVE_POSITION_SQL}, close_date = ?, updated_at = ?, version = version + 1
-       WHERE owner_sub = ? AND id = ?`
+       WHERE owner_sub = ? AND id = ? AND version = ?`
     : `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, value = ?, stage = ?, position = ?, close_date = ?, updated_at = ?, version = version + 1
-       WHERE owner_sub = ? AND id = ?`
+       WHERE owner_sub = ? AND id = ? AND version = ?`
   const statements = [
     db
       .prepare(updateSql)
@@ -339,6 +341,7 @@ deals.patch('/:id', async (c) => {
         t,
         owner,
         dealId,
+        Number(existing.version ?? 0),
       ),
   ]
   if (stage !== existing.stage) {
@@ -356,7 +359,18 @@ deals.patch('/:id', async (c) => {
         ),
     )
   }
-  await db.batch(statements)
+  const [written] = await db.batch(statements)
+  if (!written.meta.changes) {
+    return privateJson(
+      c,
+      {
+        error: 'stale_write',
+        message: 'This deal changed since the board loaded. Nothing was written; the board has been refreshed.',
+        deal: await currentDeal(db, owner, dealId),
+      },
+      409,
+    )
+  }
   if (isMove) await rebalanceIfTight(db, owner, stage)
   const row = await db.prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE d.owner_sub = ? AND d.id = ?`).bind(owner, dealId).first()
   return privateJson(c, { deal: mapDeal(row as Record<string, unknown>) })
