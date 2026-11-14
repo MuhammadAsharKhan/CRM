@@ -10,7 +10,8 @@
     "migrate": "node scripts/migrate.mjs",
     "migrate:remote": "node scripts/migrate.mjs --remote",
     "typecheck": "tsc --noEmit",
-    "test": "bun test tests"
+    "test": "bun test tests",
+    "audit": "node scripts/security-audit.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

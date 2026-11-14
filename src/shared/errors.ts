@@ -14,6 +14,7 @@ export type ErrorCode =
   | 'database_missing'
   | 'migration_required'
   | 'idempotency_conflict'
+  | 'rate_limited'
   | 'internal_error'
 
 /** Field name → message, for form-level feedback. */

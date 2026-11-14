@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 
 import { fail } from '../http'
+import { isImageMime, sniffMime } from '../file-type'
 import { privateJson } from '../auth'
 import { id, mapFile, now } from '../db'
 import type { AppContext } from '../env'
@@ -10,7 +11,6 @@ import type { AppContext } from '../env'
 export const files = new Hono<AppContext>()
 
 const MAX_BYTES = 10 * 1024 * 1024
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 function requireBucket(bucket: R2Bucket | undefined) {
   if (!bucket) {
@@ -34,6 +34,13 @@ files.post('/', async (c) => {
   const file = form.get('file')
   if (!(file instanceof File)) return fail(c, 'validation_error', 'Choose a file.', 400, { file: 'Required.' })
   if (file.size > MAX_BYTES) return fail(c, 'payload_too_large', 'Files are limited to 10 MB.', 413)
+  // The stored type is detected from the bytes, never taken from the browser.
+  const mime = await sniffMime(file)
+  if (!mime) return fail(c, 'validation_error', 'That file type is not allowed.', 400, { file: 'Unsupported file type.' })
+  // A file that claims to be an image but is not one is refused outright.
+  if (file.type.startsWith('image/') && !isImageMime(mime)) {
+    return fail(c, 'validation_error', 'That file is not the image it claims to be.', 400, { file: 'Unsupported image type.' })
+  }
   const contactId = String(form.get('contactId') ?? '') || null
   const dealId = String(form.get('dealId') ?? '') || null
   const companyId = String(form.get('companyId') ?? '') || null
@@ -41,12 +48,12 @@ files.post('/', async (c) => {
 
   const fileId = id()
   const key = `${owner}/${fileId}`
-  await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } })
+  await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
   const t = now()
   await db.batch([
     db
       .prepare(`INSERT INTO files (id, owner_sub, key, name, size, mime, contact_id, deal_id, company_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(fileId, owner, key, file.name.slice(0, 200), file.size, file.type || 'application/octet-stream', contactId, dealId, companyId, t),
+      .bind(fileId, owner, key, file.name.slice(0, 200), file.size, mime, contactId, dealId, companyId, t),
     db
       .prepare(`INSERT INTO activities (id, owner_sub, kind, body, contact_id, deal_id, company_id, created_at) VALUES (?, ?, 'file', ?, ?, ?, ?, ?)`)
       .bind(id(), owner, `Attached ${file.name.slice(0, 200)}`, contactId, dealId, companyId, t),
@@ -62,7 +69,8 @@ files.get('/:id', async (c) => {
   if (!row) return fail(c, 'not_found', 'Not found.', 404)
   const object = await bucket.get(row.key)
   if (!object) return fail(c, 'not_found', 'Not found.', 404)
-  const disposition = c.req.query('download') !== undefined ? 'attachment' : 'inline'
+  // Only images may render inline; everything else is forced to download.
+  const disposition = c.req.query('download') !== undefined || !row.mime.startsWith('image/') ? 'attachment' : 'inline'
   return new Response(object.body, {
     headers: {
       'Content-Type': row.mime,
@@ -95,10 +103,12 @@ files.put('/avatar/:contactId', async (c) => {
   if (!contact) return fail(c, 'not_found', 'Not found.', 404)
   const form = await c.req.formData()
   const file = form.get('file')
-  if (!(file instanceof File) || !IMAGE_TYPES.has(file.type)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Unsupported image type.' })
+  if (!(file instanceof File)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Required.' })
+  const mime = await sniffMime(file)
+  if (!isImageMime(mime)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Unsupported image type.' })
   if (file.size > 4 * 1024 * 1024) return fail(c, 'payload_too_large', 'Images are limited to 4 MB.', 413)
   const key = `${owner}/avatars/${contactId}/${crypto.randomUUID()}`
-  await bucket.put(key, file.stream(), { httpMetadata: { contentType: file.type } })
+  await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
   await db.prepare(`UPDATE contacts SET avatar_key = ?, updated_at = ? WHERE owner_sub = ? AND id = ?`).bind(key, now(), owner, contactId).run()
   if (contact.avatar_key) await bucket.delete(contact.avatar_key)
   return privateJson(c, { avatarKey: key })

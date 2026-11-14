@@ -132,3 +132,39 @@ Format: decision, options considered, reason, date.
 - Over-long input is now rejected instead of silently truncated, which is the behaviour the audit flagged.
 - A failed request releases its key, so a retry after a 500 is allowed; a successful replay never re-runs the handler.
 - Field messages are prose in the route/parser, not a message catalogue — that is a later localisation task.
+
+## D-008 — Rate limiting on D1 counters
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 7
+
+**Decision.** Fixed-window counters in D1 (`rate_limits`) bumped with `INSERT … ON CONFLICT … RETURNING count`, applied by a Hono middleware to four buckets: mutate 300/min, search 120/min, overview 60/min, upload 30/min. Exhausted buckets return `429 rate_limited` with `Retry-After` and `X-RateLimit-*`.
+
+**Options.**
+
+1. Cloudflare Rate Limiting rules (edge). No code, but configured outside the repo, invisible to local dev, per-IP rather than per-owner, and unavailable on the free plan for granular paths.
+2. Durable Object per bucket. Precise sliding window, but a new binding class per environment and the managed deployer does not support custom DO classes.
+3. KV counters. Eventually consistent, so parallel requests can all read the old count and pass — the classic race.
+4. D1 fixed window (chosen). One statement per request, atomic increment, already provisioned, works locally and remotely with no new binding.
+
+**Consequences.**
+- The window is fixed, not sliding: a burst at a window boundary can allow up to 2× the limit across two adjacent windows. Acceptable for abuse control, not for billing.
+- Limits are keyed by owner, and this build has a single owner, so limits are effectively global. Per-client limiting needs identity (Prompt 2).
+- One extra D1 write per limited request; expired windows are pruned opportunistically on the first request of a window.
+- Sign-in has no bucket because there is no sign-in endpoint yet; add one with the auth work.
+
+## D-009 — Upload trust, headers and malware position
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 1, Step 7
+
+**Decision.** Trust bytes, not the browser: `sniffMime()` reads the first 512 bytes and the sniffed type is what gets stored and served. Images (PNG/JPEG/GIF/WebP), PDF, ZIP (Office), plain text and CSV are accepted; everything else is `400`. A file declaring `image/*` whose bytes are not an image is refused. Only raster images may render `inline`; every other download is `Content-Disposition: attachment`, and all responses carry `nosniff`.
+
+**Why not SVG?** SVG is an executable document (scripts, external references) and would need sanitising or a separate origin to serve safely. Raster-only is the cheap, correct call here.
+
+**Malware scanning.** Not implemented. Options considered: (a) Cloudflare's malware scanning integrations — none available on this Workers-only deployment; (b) scan in a queue consumer with ClamAV — no queue, no container, and the managed deployer runs fetch handlers only; (c) refuse all non-image files — too restrictive for a CRM that needs PDFs and spreadsheets. **Chosen: accept the risk with mitigations** — magic-byte typing, 10 MB cap, attachment disposition, private bucket with server-generated keys, and a single-workspace deployment with known users. Revisit when files become shareable outside the workspace.
+
+**Headers.** CSP `default-src 'self'`, `script-src 'self'` in production (`'unsafe-inline'` only for the Vite dev client), `style-src 'self' 'unsafe-inline'` (Tailwind runtime styles), `img-src 'self' data: blob:`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`; plus `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, COOP/CORP `same-origin`, and HSTS on HTTPS only. No CORS headers are emitted and no cookies are used.
+
+**Consequences.**
+- A legitimate `.docx` uploads as `application/zip`; the stored name still ends in `.docx`, so users see the right file, but the MIME is coarse.
+- Text detection is a heuristic over the first 512 bytes; a binary file that happens to look like text is stored as `text/plain`. It is still never rendered inline.
+- Changing allowed types means editing one list in `file-type.ts`; there is no per-workspace policy yet.

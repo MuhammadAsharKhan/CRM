@@ -271,8 +271,13 @@ Rules enforced in code:
 - **Same-origin mutations.** `requireUser` rejects non-GET/HEAD requests when the `Origin` header is missing or does not match the request origin → `403`.
 - **Private caching.** `privateJson()` and the `requireUser` middleware set `Cache-Control: private, no-store`; file responses do the same (`avatars: private, max-age=300`).
 - **Files addressed by row id.** R2 keys are `<owner_sub>/<uuid>` (avatars `<owner_sub>/avatars/<contactId>/<uuid>`), and a download first looks up the D1 row — a key is never accepted from the client. Responses set `X-Content-Type-Options: nosniff` and a sanitised `Content-Disposition` filename.
-- **Input hygiene.** Server-side trimming, length caps and enum validation on every write; search terms strip `%` and `_`; all SQL is parameterised.
-- **Error handling.** `app.onError` logs and returns a generic 500; no stack traces or SQL reach the client.
+- **Input hygiene.** `src/shared/schemas.ts` validates every write (types, lengths, enums, dates) and is shared with the forms; over-long input is rejected, never silently cut; search terms strip `%` and `_`; all SQL is parameterised; only whitelisted fields are readable, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
+- **Security headers.** Every response (HTML, JS, JSON, downloads) carries CSP (`default-src 'self'`, `script-src 'self'` in production, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, COOP/CORP `same-origin`, and HSTS over HTTPS. No CORS headers are emitted and the app sets no cookies.
+- **Rate limiting.** D1 fixed-window counters (`rate_limits`): mutate 300/min, search 120/min, `/api/overview` 60/min, uploads 30/min. Over the limit → `429 rate_limited` with `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`.
+- **Uploads.** The stored MIME is sniffed from the bytes (PNG/JPEG/GIF/WebP/PDF/ZIP/text/CSV); a declared image whose bytes are not an image is refused; only raster images render `inline`, everything else is `attachment`; keys are server-generated `<owner>/<uuid>`. Malware is not scanned — decision and residual risk in `docs/decisions.md` (D-009) and `docs/threat-model.md`.
+- **Error handling.** `app.onError` logs and returns `{ error: 'internal_error', message: 'Something went wrong.' }`; no stack traces or SQL reach the client.
+- **Vulnerability scan.** `npm run audit` queries OSV for every installed version and fails on HIGH/CRITICAL; `.github/workflows/security.yml` runs typecheck, build and the scan on push/PR.
+- **Runbooks.** `docs/threat-model.md` (T1–T15 with residual risk) and `docs/incident-response.md` (compromise, deletion, failed migration, outage, abuse, backups).
 
 Because anyone who can reach the deployment shares the workspace, treat it as an internal tool. Add real authentication (and keep the `owner_sub` filtering) before exposing it publicly.
 
