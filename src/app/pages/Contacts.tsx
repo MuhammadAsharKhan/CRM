@@ -2,8 +2,9 @@ import { ChevronLeft, ChevronRight, MoreHorizontal, Plus, Search, Users } from '
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 
+import { BulkAssignBar } from '../components/assignee'
 import { ContactForm, statusLabel, statusTone } from '../components/forms'
-import { Avatar, Badge, Button, ConfirmDialog, EmptyState, ErrorState, Input, Menu, PageHeader, Select, Skeleton } from '../components/ui'
+import { Avatar, Badge, Button, Checkbox, ConfirmDialog, EmptyState, ErrorState, Input, Menu, PageHeader, Select, Skeleton } from '../components/ui'
 import { api, useApiMutation, useContacts } from '../lib/api'
 import { cx } from '../lib/cx'
 import { relativeTime } from '../lib/format'
@@ -20,6 +21,7 @@ export function Contacts() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Contact | undefined>()
   const [deleting, setDeleting] = useState<Contact | undefined>()
+  const [selected, setSelected] = useState<string[]>([])
   const remove = useApiMutation((id: string) => api(`/contacts/${id}`, { method: 'DELETE' }), ['contacts', 'companies', 'deals', 'overview'], {
     onSuccess: () => setDeleting(undefined),
   })
@@ -65,11 +67,24 @@ export function Contacts() {
         </Select>
       </div>
 
-      <div className={cx('mt-4 overflow-hidden rounded-card border border-line transition-opacity', isFetching && !isLoading && 'opacity-70')}>
+      <div className="mt-4">
+        <BulkAssignBar table="contacts" ids={selected} onClear={() => setSelected([])} />
+      </div>
+
+      <div className={cx('overflow-hidden rounded-card border border-line transition-opacity', isFetching && !isLoading && 'opacity-70')}>
         <table className="w-full table-fixed border-collapse text-left text-[13.5px]">
           <thead>
             <tr className="h-10 border-b border-line bg-bg/60 text-[12.5px] font-medium text-muted">
-              <th className="w-[34%] px-4 font-medium">Name</th>
+              <th className="w-10 px-4">
+                <Checkbox
+                  aria-label="Select all contacts"
+                  checked={Boolean(data?.items.length) && selected.length === data?.items.length}
+                  onChange={() =>
+                    setSelected(selected.length === (data?.items.length ?? 0) ? [] : (data?.items ?? []).map((c) => c.id))
+                  }
+                />
+              </th>
+              <th className="w-[30%] px-4 font-medium">Name</th>
               <th className="hidden w-[22%] px-4 font-medium md:table-cell">Company</th>
               <th className="hidden w-[20%] px-4 font-medium lg:table-cell">Email</th>
               <th className="w-[14%] px-4 font-medium">Status</th>
@@ -108,6 +123,13 @@ export function Contacts() {
                 onClick={() => navigate(`/contacts/${c.id}`)}
                 className="h-14 cursor-pointer transition-colors hover:bg-surface-2/60"
               >
+                <td className="px-4" onClick={(event) => event.stopPropagation()}>
+                  <Checkbox
+                    aria-label={`Select ${c.firstName} ${c.lastName}`}
+                    checked={selected.includes(c.id)}
+                    onChange={() => setSelected((prev) => (prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]))}
+                  />
+                </td>
                 <td className="px-4">
                   <div className="flex items-center gap-3">
                     <Avatar name={`${c.firstName} ${c.lastName}`} hue={c.hue} src={c.avatarKey ? `/api/files/avatar/${c.id}` : null} size={32} />

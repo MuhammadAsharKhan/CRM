@@ -165,3 +165,27 @@ test('a member may edit only what they created or are assigned', async () => {
   h.db.sqlite.prepare(`UPDATE contacts SET assignee_id = 'local-user' WHERE id = 'stranger-contact'`).run()
   assert.equal((await h.request(`/contacts/stranger-contact`, { method: 'PATCH', json: { title: 'Assignee' } })).status, 200)
 })
+
+test('members endpoint powers the pickers and hides emails from plain members', async () => {
+  const h = await createHarness()
+  const me = await h.me()
+  addMember(h, me.workspace.id, 'teammate')
+  addMember(h, me.workspace.id, 'gone')
+  h.db.sqlite.prepare(`UPDATE users SET status = 'deactivated' WHERE id = 'gone'`).run()
+
+  const asOwner = await h.request('/members')
+  assert.equal(asOwner.status, 200)
+  const ids = asOwner.body.items.map((m) => m.id)
+  assert.deepEqual(ids.sort(), ['local-user', 'teammate'], 'active members only')
+  assert.equal(asOwner.body.items.find((m) => m.id === 'local-user').isYou, true)
+  assert.ok(asOwner.body.items.every((m) => typeof m.email === 'string'), 'owner sees emails')
+
+  h.setRole('member')
+  const asMember = await h.request('/members')
+  assert.equal(asMember.status, 200)
+  assert.equal(asMember.body.items.length, 2, 'members still see names for attribution')
+  assert.ok(asMember.body.items.every((m) => m.email === undefined), 'members do not see emails')
+
+  h.setRole('viewer')
+  assert.equal((await h.request('/members')).status, 200, 'viewers need names to read timelines')
+})

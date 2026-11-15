@@ -220,6 +220,7 @@ Identity comes from one provider (`src/worker/identity.ts`); the workspace comes
 | Method | Path | Notes |
 | --- | --- | --- |
 | `GET` | `/api/me` | `{ user, workspace: { id, name, role, seededAt }, capabilities }`; the workspace already exists by the time this runs |
+| `GET` | `/api/members` | Active members `{ id, name, role, isYou, email? }` — powers assignee pickers and attribution; `email` only for owner/admin |
 | `PATCH` | `/api/workspace` | `{ name }` (≤ 60 chars) |
 | `POST` | `/api/workspace/reset` | Clears then re-seeds sample data |
 | `DELETE` | `/api/workspace/data` | Deletes every record in the workspace |
@@ -270,6 +271,8 @@ Every failure returns one envelope, never cached:
 | `413` | `payload_too_large` | Upload over the size limit |
 | `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
 | `503` | `database_missing`, `storage_missing`, `migration_required` | Setup/migration problem; the app renders the setup screen |
+
+**Assignment UI.** Contact, company and deal detail views and the deal drawer show an assignee picker, an `Assigned to … · Added by … · Updated by …` line, and activity timelines name the actor. Contacts and the deals list have row checkboxes with a bulk-assign bar that calls `/assign`. The pickers read `GET /api/members`.
 
 **Assignment and attribution.** Companies, contacts, deals and tasks carry `assignee_id`, `created_by` and `updated_by` (activities: `actor_id`; files: `uploaded_by`), and every record response includes them. `assigneeId` is accepted on create/update for those four record types and must be an active member of the workspace (`400 invalid_assignee`). Lists accept `assignee=mine|unassigned|<userId>`. `POST /api/contacts/assign` and `POST /api/deals/assign` take `{ ids: string[], assigneeId: string | null }` (1–200 ids) and update only rows in the caller's workspace; a member may only reassign records they created or are assigned to. Links between records are checked against the workspace (`400 cross_workspace_link`).
 
@@ -352,7 +355,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 81 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 82 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -373,7 +376,7 @@ npm run test:unit # migrations only, no server
 | `tests/workspace.test.mjs` | `/me` reports the resolved workspace and role; `X-Workspace-Id` and query hints cannot change scope |
 | `tests/permissions.test.mjs` | the full 4 × 10 role/action matrix, ownership rules, `uploaded_by`/`actor_id` ownership, `assigned` visibility |
 | `tests/ownership.test.mjs` | the real Worker run in-process (bundled + SQLite shim): one of every record type lands with a workspace and attribution, member deletes only own/assigned, viewer read-only, owner-only destructive actions |
-| `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned |
+| `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned, `/members` (active only, emails hidden from members) |
 
 Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.
 

@@ -6,6 +6,7 @@ import { api, uploadFile, useActivities, useApiMutation, useMe } from '../lib/ap
 import { cx } from '../lib/cx'
 import { fileSize, relativeTime } from '../lib/format'
 import { activityIcon } from '../lib/activity'
+import { useMemberNames } from './assignee'
 import { Button, EmptyState, Textarea, useToast } from './ui'
 import type { Activity, StoredFile } from '../../shared/types'
 
@@ -71,6 +72,7 @@ export function NoteComposer({ contactId, dealId }: { contactId?: string; dealId
 
 export function ActivityFeed({ items, showContact }: { items: Activity[]; showContact?: boolean }) {
   const remove = useApiMutation((id: string) => api(`/activities/${id}`, { method: 'DELETE' }), ['contact', 'deal', 'company', 'overview'])
+  const nameOf = useMemberNames()
   if (items.length === 0) return <EmptyState compact icon={<MessageSquare />} title="No activity yet" description="Notes, calls and emails you log appear here." />
   return (
     <ol className="relative mt-1 flex flex-col">
@@ -81,6 +83,7 @@ export function ActivityFeed({ items, showContact }: { items: Activity[]; showCo
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2">
               <span className="text-[12.5px] font-medium capitalize text-fg">{a.kind === 'stage' ? 'Stage' : a.kind}</span>
+              {a.actorId && <span className="text-[12px] text-faint">by {nameOf(a.actorId)}</span>}
               {showContact && a.contactName && (
                 <Link to={`/contacts/${a.contactId}`} className="truncate text-[12.5px] text-muted hover:text-fg">
                   {a.contactName}

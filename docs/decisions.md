@@ -297,3 +297,14 @@ Four product questions were left open by the design and are now settled:
 6. **Member edits follow the delete rule.** Every PATCH handler (and the avatar `PUT`) reads the row first and returns `403 forbidden` for a member touching someone else's record, writing nothing.
 
 **Consequences.** The `record_visibility = 'assigned'` read-side SQL and the UI that shows assignees are still open; the API and the permission module are ready for both.
+
+## D-018 — One bulk-assign helper, and a members endpoint for pickers (Step 5 UI)
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 2, Step 5 (completion)
+
+1. **Bulk assign lives in one place.** `src/worker/routes/assign.ts` exports `bulkAssign(c, table)`; the contacts and deals routes are one-line handlers over it. The only per-table difference (deals bump `version`) is a flag inside the helper, so the id bounds, assignee validation, per-row permission check and workspace-scoped UPDATE cannot drift apart.
+2. **`GET /api/members` is deliberately minimal.** Anyone who can view the workspace gets `{ id, name, role, isYou }` for active members, because assignees and attribution are shown next to the data. `email` is only returned to owner/admin; the full team surface (emails, invitations, role changes) stays in Step 6 and is not implied by this endpoint.
+3. **Assignment is inline, not a form.** Detail pages and the deal drawer patch `assigneeId` directly through the same PATCH the API already validates, so there is one write path for a change of assignee; only bulk changes use `/assign`.
+4. **Selection is page-local.** The contacts table and the deals list keep their selection in component state, clear it after a successful assign, and never persist it across navigation.
+
+**Consequences.** Step 6 reuses `/members` for the team page (adding emails and status behind `manage_members`), and the picker needs no new endpoint when invitations arrive.

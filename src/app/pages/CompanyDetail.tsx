@@ -2,6 +2,7 @@ import { ArrowLeft, Globe, MapPin, Pencil, Plus, Trash2, Users } from 'lucide-re
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
+import { AssigneePicker, Attribution } from '../components/assignee'
 import { CompanyForm, ContactForm, DealForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline } from '../components/records'
 import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, ErrorState, Spinner } from '../components/ui'
@@ -74,6 +75,10 @@ export function CompanyDetail() {
                 </span>
               )}
             </p>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <AssigneePicker path="companies" id={company.id} value={company.assigneeId} className="w-[180px]" />
+              <Attribution assigneeId={company.assigneeId} createdBy={company.createdBy} updatedBy={company.updatedBy} />
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-2">

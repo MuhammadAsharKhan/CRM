@@ -86,6 +86,7 @@ export interface Activity {
   companyId: string | null
   contactName?: string | null
   dealTitle?: string | null
+  actorId: string | null
   createdAt: number
 }
 

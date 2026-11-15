@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { Activity, Company, Contact, Deal, Me, Overview, StoredFile, Task } from '../../shared/types'
+import type { Activity, Company, Contact, Deal, Me, Overview, Role, StoredFile, Task } from '../../shared/types'
 import type { Page } from '../../shared/pagination'
 
 export class ApiError extends Error {
@@ -231,3 +231,26 @@ export async function uploadAvatar(contactId: string, file: File): Promise<strin
   const result = await api<{ avatarKey: string }>(`/files/avatar/${contactId}`, { method: 'PUT', body: form })
   return result.avatarKey
 }
+
+// Members and assignment (Prompt 2, Step 5)
+
+export type Member = { id: string; name: string; role: Role; isYou: boolean; email?: string | null }
+
+/** Everyone active in this workspace; assignee pickers and attribution use it. */
+export const useMembers = () =>
+  useQuery({ queryKey: ['members'], queryFn: () => api<{ items: Member[] }>('/members'), staleTime: 60_000 })
+
+const ASSIGN_INVALIDATES = ['contact', 'company', 'deal', 'deals-board', 'deals-list', 'contacts', 'companies', 'tasks', 'overview']
+
+export const useSetAssignee = () =>
+  useApiMutation(
+    (input: { path: 'contacts' | 'companies' | 'deals' | 'tasks'; id: string; assigneeId: string | null }) =>
+      api(`/${input.path}/${input.id}`, { method: 'PATCH', json: { assigneeId: input.assigneeId } }),
+    ASSIGN_INVALIDATES,
+  )
+
+export const useBulkAssign = (table: 'contacts' | 'deals') =>
+  useApiMutation(
+    (input: { ids: string[]; assigneeId: string | null }) => api(`/${table}/assign`, { method: 'POST', json: input }),
+    ASSIGN_INVALIDATES,
+  )

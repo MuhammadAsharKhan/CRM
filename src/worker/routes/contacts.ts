@@ -3,7 +3,8 @@ import { Hono } from 'hono'
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
 import { assigneeFilter, hasForeignLink, invalidAssignee } from '../assignment'
-import { forbidRecord, forbidUnless } from '../permissions'
+import { forbidRecord } from '../permissions'
+import { bulkAssign } from './assign'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapContact, mapDeal, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 import { CONTACT_STATUSES } from '../../shared/types'
@@ -57,39 +58,7 @@ contacts.get('/', async (c) => {
 })
 
 // Bulk assign: one request, at most 200 records, all inside the caller's workspace.
-contacts.post('/assign', async (c) => {
-  const denied = forbidUnless(c, 'assign')
-  if (denied) return denied
-  const json = await readJson(c)
-  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
-  const body = json.body as { ids?: unknown; assigneeId?: unknown }
-  const ids = Array.isArray(body.ids) ? body.ids.filter((value): value is string => typeof value === 'string' && value.length <= 64) : []
-  if (!ids.length || ids.length > 200) return fail(c, 'validation_error', 'Choose between 1 and 200 records.', 400, { ids: '1–200 ids.' })
-  if (body.assigneeId !== null && body.assigneeId !== undefined && typeof body.assigneeId !== 'string') {
-    return fail(c, 'validation_error', 'Invalid assignee.', 400, { assigneeId: 'Invalid assignee.' })
-  }
-  const assigneeId = (body.assigneeId as string | null | undefined) ?? null
-  const deniedAssignee = await invalidAssignee(c, assigneeId)
-  if (deniedAssignee) return deniedAssignee
-
-  const db = c.get('db')
-  const owner = c.get('user').sub
-  const workspaceId = c.get('workspace').id
-  const placeholders = ids.map(() => '?').join(', ')
-  const rows = await db
-    .prepare(`SELECT created_by, assignee_id FROM contacts WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
-    .bind(owner, workspaceId, ...ids)
-    .all<{ created_by: string | null; assignee_id: string | null }>()
-  for (const row of rows.results) {
-    const recordDenied = forbidRecord(c, 'update', row)
-    if (recordDenied) return recordDenied
-  }
-  await db
-    .prepare(`UPDATE contacts SET assignee_id = ?, updated_by = ?, updated_at = ? WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
-    .bind(assigneeId, c.get('identity').userId, now(), owner, workspaceId, ...ids)
-    .run()
-  return privateJson(c, { ok: true, updated: rows.results.length })
-})
+contacts.post('/assign', (c) => bulkAssign(c, 'contacts'))
 
 contacts.get('/:id', async (c) => {
   const db = c.get('db')

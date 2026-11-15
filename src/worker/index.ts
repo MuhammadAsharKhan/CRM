@@ -10,6 +10,7 @@ import { companies } from './routes/companies'
 import { contacts } from './routes/contacts'
 import { deals } from './routes/deals'
 import { files } from './routes/files'
+import { members } from './routes/members'
 import { tasks } from './routes/tasks'
 import { telemetry } from './routes/telemetry'
 import { workspace } from './routes/workspace'
@@ -41,6 +42,7 @@ api.route('/deals', deals)
 api.route('/tasks', tasks)
 api.route('/activities', activities)
 api.route('/files', files)
+api.route('/members', members)
 api.route('/client-errors', telemetry)
 app.route('/api', api)
 

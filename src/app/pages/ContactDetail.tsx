@@ -2,6 +2,7 @@ import { ArrowLeft, Building2, Camera, Mail, Pencil, Phone, Plus, Trash2 } from 
 import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
+import { AssigneePicker, Attribution } from '../components/assignee'
 import { ContactForm, DealForm, TaskForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline, FilesPanel, NoteComposer } from '../components/records'
 import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Spinner, useToast } from '../components/ui'
@@ -153,7 +154,11 @@ export function ContactDetail() {
                 </dd>
               </div>
             </dl>
-            <p className="mt-4 text-[12.5px] text-faint">Added {longDate(contact.createdAt)}</p>
+            <div className="mt-4 flex flex-col gap-2">
+              <AssigneePicker path="contacts" id={contact.id} value={contact.assigneeId} />
+              <Attribution assigneeId={contact.assigneeId} createdBy={contact.createdBy} updatedBy={contact.updatedBy} />
+              <p className="text-[12.5px] text-faint">Added {longDate(contact.createdAt)}</p>
+            </div>
           </section>
 
           <section>

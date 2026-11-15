@@ -19,8 +19,9 @@ import { Link, useSearchParams } from 'react-router'
 
 import { DealForm } from '../components/forms'
 import { Pagination } from '../components/Pagination'
+import { AssigneePicker, Attribution, BulkAssignBar } from '../components/assignee'
 import { ActivityTimeline, FilesPanel, NoteComposer } from '../components/records'
-import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, Drawer, EmptyState, ErrorState, PageHeader, Skeleton, Spinner, useToast } from '../components/ui'
+import { Avatar, Badge, Button, Checkbox, CompanyMark, ConfirmDialog, Drawer, EmptyState, ErrorState, PageHeader, Skeleton, Spinner, useToast } from '../components/ui'
 import { ApiError, api, fetchStageSlice, useApiMutation, useDeal, useDealsBoard, useDealsList } from '../lib/api'
 import { cx } from '../lib/cx'
 import { money, moneyCompact, shortDate } from '../lib/format'
@@ -420,13 +421,24 @@ function DealCard({ deal, onOpen, overlay }: { deal: Deal; onOpen?: () => void; 
 
 function ListView({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => void }) {
   const sorted = [...deals].sort((a, b) => b.updatedAt - a.updatedAt)
+  const [selected, setSelected] = useState<string[]>([])
+  const toggle = (id: string) => setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  const allSelected = sorted.length > 0 && sorted.every((d) => selected.includes(d.id))
   return (
     <div className="mx-auto mt-6 w-full max-w-[1400px] px-5 pb-8 sm:px-8">
+      <BulkAssignBar table="deals" ids={selected} onClear={() => setSelected([])} />
       <div className="overflow-hidden rounded-card border border-line">
         <table className="w-full table-fixed text-left text-[13.5px]">
           <thead>
             <tr className="h-10 border-b border-line bg-bg/60 text-[12.5px] text-muted">
-              <th className="w-[34%] px-4 font-medium">Deal</th>
+              <th className="w-10 px-4">
+                <Checkbox
+                  aria-label="Select all deals"
+                  checked={allSelected}
+                  onChange={() => setSelected(allSelected ? [] : sorted.map((d) => d.id))}
+                />
+              </th>
+              <th className="w-[32%] px-4 font-medium">Deal</th>
               <th className="hidden w-[20%] px-4 font-medium md:table-cell">Company</th>
               <th className="w-[16%] px-4 font-medium">Stage</th>
               <th className="w-[14%] px-4 text-right font-medium">Value</th>
@@ -436,6 +448,9 @@ function ListView({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => vo
           <tbody className="divide-y divide-line">
             {sorted.map((d) => (
               <tr key={d.id} onClick={() => onOpen(d.id)} className="h-13 cursor-pointer transition-colors hover:bg-surface-2/60">
+                <td className="px-4" onClick={(event) => event.stopPropagation()}>
+                  <Checkbox aria-label={`Select ${d.title}`} checked={selected.includes(d.id)} onChange={() => toggle(d.id)} />
+                </td>
                 <td className="truncate px-4 font-medium">{d.title}</td>
                 <td className="hidden truncate px-4 text-muted md:table-cell">{d.companyName ?? <span className="text-faint">None</span>}</td>
                 <td className="px-4">
@@ -542,6 +557,14 @@ function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                   {s.label}
                 </button>
               ))}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[13px] font-semibold">Assignee</span>
+                <AssigneePicker path="deals" id={deal.id} value={deal.assigneeId} className="w-[180px]" />
+              </div>
+              <Attribution assigneeId={deal.assigneeId} createdBy={deal.createdBy} updatedBy={deal.updatedBy} />
             </div>
 
             <NoteComposer dealId={deal.id} />
