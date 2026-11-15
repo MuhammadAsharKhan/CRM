@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { fail } from '../http'
 import { isImageMime, sniffMime } from '../file-type'
 import { privateJson } from '../auth'
+import { hasForeignLink } from '../assignment'
 import { forbidRecord } from '../permissions'
 import { id, mapFile, now } from '../db'
 import type { AppContext } from '../env'
@@ -46,6 +47,15 @@ files.post('/', async (c) => {
   const dealId = String(form.get('dealId') ?? '') || null
   const companyId = String(form.get('companyId') ?? '') || null
   if (!contactId && !dealId && !companyId) return fail(c, 'validation_error', 'Attach the file to a contact, deal or company.', 400)
+  if (
+    await hasForeignLink(c.get('db'), c.get('workspace').id, [
+      { table: 'contacts', id: contactId },
+      { table: 'deals', id: dealId },
+      { table: 'companies', id: companyId },
+    ])
+  ) {
+    return fail(c, 'cross_workspace_link', 'That contact, deal or company belongs to another workspace.', 400)
+  }
 
   const fileId = id()
   const key = `${owner}/${fileId}`
@@ -111,8 +121,13 @@ files.put('/avatar/:contactId', async (c) => {
   const db = c.get('db')
   const owner = c.get('user').sub
   const contactId = c.req.param('contactId')
-  const contact = await db.prepare(`SELECT avatar_key FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<{ avatar_key: string | null }>()
+  const contact = await db
+    .prepare(`SELECT avatar_key, created_by, assignee_id FROM contacts WHERE owner_sub = ? AND id = ?`)
+    .bind(owner, contactId)
+    .first<{ avatar_key: string | null; created_by: string | null; assignee_id: string | null }>()
   if (!contact) return fail(c, 'not_found', 'Not found.', 404)
+  const deniedEdit = forbidRecord(c, 'update', contact)
+  if (deniedEdit) return deniedEdit
   const form = await c.req.formData()
   const file = form.get('file')
   if (!(file instanceof File)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Required.' })

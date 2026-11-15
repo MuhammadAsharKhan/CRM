@@ -23,6 +23,10 @@ export interface Company {
   size: string | null
   location: string | null
   hue: number
+  assigneeId: string | null
+  assigneeName?: string | null
+  createdBy: string | null
+  updatedBy: string | null
   createdAt: number
   updatedAt: number
   contactCount?: number
@@ -43,6 +47,10 @@ export interface Contact {
   avatarKey: string | null
   hue: number
   lastActivityAt: number
+  assigneeId: string | null
+  assigneeName?: string | null
+  createdBy: string | null
+  updatedBy: string | null
   createdAt: number
   updatedAt: number
 }
@@ -61,6 +69,10 @@ export interface Deal {
   version: number
   position: number
   closeDate: string | null
+  assigneeId: string | null
+  assigneeName?: string | null
+  createdBy: string | null
+  updatedBy: string | null
   createdAt: number
   updatedAt: number
 }
@@ -86,6 +98,10 @@ export interface Task {
   dealId: string | null
   contactName?: string | null
   dealTitle?: string | null
+  assigneeId: string | null
+  assigneeName?: string | null
+  createdBy: string | null
+  updatedBy: string | null
   createdAt: number
 }
 
@@ -97,6 +113,7 @@ export interface StoredFile {
   contactId: string | null
   dealId: string | null
   companyId: string | null
+  uploadedBy: string | null
   createdAt: number
 }
 

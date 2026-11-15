@@ -2,6 +2,8 @@
 export type ErrorCode =
   | 'unauthenticated'
   | 'access_revoked'
+  | 'invalid_assignee'
+  | 'cross_workspace_link'
   | 'validation_error'
   | 'invalid_json'
   | 'not_found'

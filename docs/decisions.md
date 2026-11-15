@@ -283,4 +283,17 @@ Four product questions were left open by the design and are now settled:
 4. **Destructive actions stay with the owner.** Reset/clear-data are gated by `destructive`, which only `owner` holds — an admin cannot wipe a workspace.
 5. **Permissions are tested in-process.** `tests/support/worker.mjs` bundles the real Worker and runs it against a SQLite shim, so roles can be switched in the database and both the HTTP answer and the stored row are asserted. A pure matrix test covers all 40 role/action pairs.
 
-**Consequences.** Adding a role or an action is a one-line matrix change plus its tests. `assign`, `export`, `manage_members` and `manage_audit` are decided by the matrix but have no routes yet (Steps 5–7); until then they are only reachable through `can()`.
+**Consequences.** Adding a role or an action is a one-line matrix change plus its tests. Update: edits are gated the same way as deletes since Step 5 (`forbidRecord(c, 'update', row)` in every PATCH handler and the avatar upload). `assign`, `export`, `manage_members` and `manage_audit` are decided by the matrix but have no routes yet (Steps 5–7); until then they are only reachable through `can()`.
+
+## D-017 — Assignees, attribution and cross-workspace links (Step 5)
+
+**Date:** 2026-11-14 · **Status:** accepted · **Prompt:** 2, Step 5
+
+1. **Ownership is data, not a UI notion.** `assignee_id`, `created_by`, `updated_by` (plus `actor_id` on activities and `uploaded_by` on files) are written from the session, returned by every record endpoint, and are the same fields the permission module reads. `created_by` is never accepted from a payload.
+2. **An assignee must be an active member.** Assignment goes through `isActiveMember` (membership `active` + user `active`); anything else is `400 invalid_assignee` with a field error, so an id from another workspace can never be assigned.
+3. **Filters are a single helper.** `assignee=mine|unassigned|<userId>` becomes one SQL predicate (`assigneeFilter`) applied to the contacts list, the companies list, the deals board/column/list and the tasks list, so every surface agrees.
+4. **Bulk assign is bounded and workspace-scoped.** `POST /api/{contacts,deals}/assign` takes at most 200 ids, checks every row with `forbidRecord(c, 'update', row)` (a member cannot reassign a colleague's record), and updates only rows whose `workspace_id` matches the resolved workspace.
+5. **Links are validated, not trusted.** `hasForeignLink` checks `companies`/`contacts`/`deals` ids against the resolved workspace on contact, deal, task, activity and file writes; a mismatch is `400 cross_workspace_link`, never a silent null and never a distinguishable 403.
+6. **Member edits follow the delete rule.** Every PATCH handler (and the avatar `PUT`) reads the row first and returns `403 forbidden` for a member touching someone else's record, writing nothing.
+
+**Consequences.** The `record_visibility = 'assigned'` read-side SQL and the UI that shows assignees are still open; the API and the permission module are ready for both.

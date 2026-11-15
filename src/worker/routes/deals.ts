@@ -2,7 +2,8 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
-import { forbidRecord } from '../permissions'
+import { assigneeFilter, hasForeignLink, invalidAssignee } from '../assignment'
+import { forbidRecord, forbidUnless } from '../permissions'
 import { ACTIVITY_SELECT, id, mapActivity, mapDeal, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 import { DEAL_STAGES } from '../../shared/types'
@@ -133,15 +134,20 @@ deals.get('/', async (c) => {
   const params = new URL(c.req.url).searchParams
   const stage = params.get('stage')
   const view = params.get('view')
+  // assignee=mine|unassigned|<userId>, applied the same way to board, column and list.
+  const filter = assigneeFilter(params.get('assignee') ?? null, c.get('identity').userId, 'd.assignee_id')
+  const filterSql = filter ? ` AND ${filter.sql}` : ''
+  const filterBinds: unknown[] = filter?.bind ? [filter.bind] : []
 
   if (stage) {
     if (!isStage(stage)) return fail(c, 'validation_error', 'Unknown stage.', 400, { stage: 'Unknown stage.' })
     const limit = clampInt(params.get('limit'), 50, 1, 200)
     const cursor = parseCursor(params.get('cursor'))
     const where = cursor
-      ? 'd.owner_sub = ? AND d.stage = ? AND (d.position, d.id) > (?, ?)'
-      : 'd.owner_sub = ? AND d.stage = ?'
+      ? `d.owner_sub = ? AND d.stage = ? AND (d.position, d.id) > (?, ?)${filterSql}`
+      : `d.owner_sub = ? AND d.stage = ?${filterSql}`
     const binds: unknown[] = cursor ? [owner, stage, cursor.position, cursor.id] : [owner, stage]
+    binds.push(...filterBinds)
     // One extra row tells us whether another slice exists without a COUNT.
     const rows = await db
       .prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE ${where} ORDER BY d.position ASC, d.id ASC LIMIT ?`)
@@ -158,9 +164,9 @@ deals.get('/', async (c) => {
     const paging = readPaging(params, 50)
     const [rows, count] = await db.batch([
       db
-        .prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE d.owner_sub = ? ORDER BY d.updated_at DESC, d.id ASC LIMIT ? OFFSET ?`)
-        .bind(owner, paging.pageSize, paging.offset),
-      db.prepare(`SELECT COUNT(*) AS n FROM deals d WHERE d.owner_sub = ?`).bind(owner),
+        .prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE d.owner_sub = ?${filterSql} ORDER BY d.updated_at DESC, d.id ASC LIMIT ? OFFSET ?`)
+        .bind(owner, ...filterBinds, paging.pageSize, paging.offset),
+      db.prepare(`SELECT COUNT(*) AS n FROM deals d WHERE d.owner_sub = ?${filterSql}`).bind(owner, ...filterBinds),
     ])
     const total = Number((count.results[0] as { n: number }).n)
     return privateJson(c, {
@@ -179,11 +185,11 @@ deals.get('/', async (c) => {
         `SELECT * FROM (
            SELECT ${DEAL_FIELDS},
              ROW_NUMBER() OVER (PARTITION BY d.stage ORDER BY d.position ASC, d.id ASC) AS rn
-           ${DEAL_JOINS} WHERE d.owner_sub = ?
+           ${DEAL_JOINS} WHERE d.owner_sub = ?${filterSql}
          ) WHERE rn <= ? ORDER BY stage, position ASC, id ASC`,
       )
-      .bind(owner, perStage),
-    db.prepare(`SELECT stage, COUNT(*) AS n FROM deals WHERE owner_sub = ? GROUP BY stage`).bind(owner),
+      .bind(owner, ...filterBinds, perStage),
+    db.prepare(`SELECT d.stage, COUNT(*) AS n FROM deals d WHERE d.owner_sub = ?${filterSql} GROUP BY d.stage`).bind(owner, ...filterBinds),
   ])
   const hasMore: Record<string, boolean> = {}
   for (const row of counts.results as { stage: string; n: number }[]) {
@@ -194,6 +200,41 @@ deals.get('/', async (c) => {
     hasMore,
     perStage,
   })
+})
+
+// Bulk assign for the board and the list: at most 200 deals, one workspace.
+deals.post('/assign', async (c) => {
+  const denied = forbidUnless(c, 'assign')
+  if (denied) return denied
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const body = json.body as { ids?: unknown; assigneeId?: unknown }
+  const ids = Array.isArray(body.ids) ? body.ids.filter((value): value is string => typeof value === 'string' && value.length <= 64) : []
+  if (!ids.length || ids.length > 200) return fail(c, 'validation_error', 'Choose between 1 and 200 records.', 400, { ids: '1–200 ids.' })
+  if (body.assigneeId !== null && body.assigneeId !== undefined && typeof body.assigneeId !== 'string') {
+    return fail(c, 'validation_error', 'Invalid assignee.', 400, { assigneeId: 'Invalid assignee.' })
+  }
+  const assigneeId = (body.assigneeId as string | null | undefined) ?? null
+  const deniedAssignee = await invalidAssignee(c, assigneeId)
+  if (deniedAssignee) return deniedAssignee
+
+  const db = c.get('db')
+  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
+  const placeholders = ids.map(() => '?').join(', ')
+  const rows = await db
+    .prepare(`SELECT created_by, assignee_id FROM deals WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
+    .bind(owner, workspaceId, ...ids)
+    .all<{ created_by: string | null; assignee_id: string | null }>()
+  for (const row of rows.results) {
+    const recordDenied = forbidRecord(c, 'update', row)
+    if (recordDenied) return recordDenied
+  }
+  await db
+    .prepare(`UPDATE deals SET assignee_id = ?, updated_by = ?, updated_at = ?, version = version + 1 WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
+    .bind(assigneeId, c.get('identity').userId, now(), owner, workspaceId, ...ids)
+    .run()
+  return privateJson(c, { ok: true, updated: rows.results.length })
 })
 
 deals.get('/:id', async (c) => {
@@ -226,6 +267,15 @@ deals.post('/', async (c) => {
   const input = parsed.value
   const title = input.title ?? ''
   const stage = input.stage ?? 'lead'
+  const workspaceId = c.get('workspace').id
+  const deniedAssignee = await invalidAssignee(c, input.assigneeId)
+  if (deniedAssignee) return deniedAssignee
+  if (await hasForeignLink(db, workspaceId, [
+    { table: 'companies', id: input.companyId },
+    { table: 'contacts', id: input.contactId },
+  ])) {
+    return fail(c, 'cross_workspace_link', 'That company or contact belongs to another workspace.', 400)
+  }
 
   const result = await idempotent(c, 'deals.create', async () => {
   const dealId = id()
@@ -234,8 +284,8 @@ deals.post('/', async (c) => {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO deals (id, owner_sub, workspace_id, title, company_id, contact_id, value, stage, position, close_date, created_by, updated_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO deals (id, owner_sub, workspace_id, title, company_id, contact_id, assignee_id, value, stage, position, close_date, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         dealId,
@@ -244,6 +294,7 @@ deals.post('/', async (c) => {
         title,
         input.companyId ?? null,
         input.contactId ?? null,
+        input.assigneeId ?? null,
         input.value ?? 0,
         stage,
         (top?.p ?? 1) - 1,
@@ -283,6 +334,16 @@ deals.patch('/:id', async (c) => {
   const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM deals WHERE owner_sub = ? AND id = ?`).bind(owner, dealId).first<Record<string, unknown>>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
+  const deniedEdit = forbidRecord(c, 'update', existing)
+  if (deniedEdit) return deniedEdit
+  const deniedAssignee = await invalidAssignee(c, input.assigneeId)
+  if (deniedAssignee) return deniedAssignee
+  if (await hasForeignLink(db, c.get('workspace').id, [
+    { table: 'companies', id: input.companyId },
+    { table: 'contacts', id: input.contactId },
+  ])) {
+    return fail(c, 'cross_workspace_link', 'That company or contact belongs to another workspace.', 400)
+  }
 
   // Optimistic concurrency: a move carries the version the client last saw.
   if (input.version !== undefined && Number(input.version) !== Number(existing.version ?? 0)) {
@@ -330,9 +391,9 @@ deals.patch('/:id', async (c) => {
   // The version guard lives in the WHERE clause too: the check above can lose a race
   // with a concurrent writer, this one cannot.
   const updateSql = isMove
-    ? `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, value = ?, stage = ?, position = ${MOVE_POSITION_SQL}, close_date = ?, updated_at = ?, version = version + 1
+    ? `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, assignee_id = ?, value = ?, stage = ?, position = ${MOVE_POSITION_SQL}, close_date = ?, updated_by = ?, updated_at = ?, version = version + 1
        WHERE owner_sub = ? AND id = ? AND version = ?`
-    : `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, value = ?, stage = ?, position = ?, close_date = ?, updated_at = ?, version = version + 1
+    : `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, assignee_id = ?, value = ?, stage = ?, position = ?, close_date = ?, updated_by = ?, updated_at = ?, version = version + 1
        WHERE owner_sub = ? AND id = ? AND version = ?`
   const statements = [
     db
@@ -341,10 +402,12 @@ deals.patch('/:id', async (c) => {
         title,
         input.companyId === undefined ? (existing.company_id as string | null) : input.companyId || null,
         input.contactId === undefined ? (existing.contact_id as string | null) : input.contactId || null,
+        input.assigneeId === undefined ? (existing.assignee_id as string | null) : input.assigneeId,
         input.value === undefined ? Number(existing.value) : input.value,
         stage,
         ...(isMove ? [owner, afterId, owner, beforeId] : [position]),
         input.closeDate === undefined ? (existing.close_date as string | null) : input.closeDate || null,
+        c.get('identity').userId,
         t,
         owner,
         dealId,

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { assigneeFilter, invalidAssignee } from '../assignment'
 import { forbidRecord } from '../permissions'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapCompany, mapContact, mapDeal, now } from '../db'
 import type { AppContext } from '../env'
@@ -24,16 +25,19 @@ companies.get('/', async (c) => {
   const paging = readPaging(params)
   const like = `%${q.replace(/[%_]/g, '')}%`
   const where = `co.owner_sub = ?${q ? ' AND (co.name LIKE ? OR co.domain LIKE ? OR co.industry LIKE ?)' : ''}`
-  const binds = q ? [owner, like, like, like] : [owner]
+  const binds: unknown[] = q ? [owner, like, like, like] : [owner]
+  const assignee = assigneeFilter(params.get('assignee'), c.get('identity').userId, 'co.assignee_id')
+  const assigneeSql = assignee ? ` AND ${assignee.sql}` : ''
+  if (assignee?.bind) binds.push(assignee.bind)
   const order = params.get('sort') === 'recent' ? 'co.updated_at DESC' : 'co.name ASC'
   const [rows, count] = await c
     .get('db')
     .batch([
       c
         .get('db')
-        .prepare(`${COMPANY_SELECT} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
+        .prepare(`${COMPANY_SELECT} WHERE ${where}${assigneeSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
         .bind(...binds, paging.pageSize, paging.offset),
-      c.get('db').prepare(`SELECT COUNT(*) AS n FROM companies co WHERE ${where}`).bind(...binds),
+      c.get('db').prepare(`SELECT COUNT(*) AS n FROM companies co WHERE ${where}${assigneeSql}`).bind(...binds),
     ])
   const total = Number((count.results[0] as { n: number }).n)
   return privateJson(c, {
@@ -77,14 +81,16 @@ companies.post('/', async (c) => {
   const body = parsed.value
   const name = body.name ?? ''
   const domain = body.domain ? body.domain.toLowerCase().replace(/^https?:\/\//, '') : null
+  const deniedAssignee = await invalidAssignee(c, body.assigneeId)
+  if (deniedAssignee) return deniedAssignee
 
   const result = await idempotent(c, 'companies.create', async () => {
     const companyId = id()
     const t = now()
     await db
       .prepare(
-        `INSERT INTO companies (id, owner_sub, workspace_id, name, domain, industry, size, location, hue, created_by, updated_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO companies (id, owner_sub, workspace_id, name, domain, industry, size, location, hue, assignee_id, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         companyId,
@@ -96,6 +102,7 @@ companies.post('/', async (c) => {
         body.size ?? 'Unknown',
         body.location ?? null,
         hueFor(name),
+        body.assigneeId ?? null,
         owner,
         owner,
         t,
@@ -120,12 +127,29 @@ companies.patch('/:id', async (c) => {
   const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM companies WHERE owner_sub = ? AND id = ?`).bind(owner, companyId).first<Record<string, unknown>>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
+  const deniedEdit = forbidRecord(c, 'update', existing)
+  if (deniedEdit) return deniedEdit
+  const deniedAssignee = await invalidAssignee(c, input.assigneeId)
+  if (deniedAssignee) return deniedAssignee
   const name = input.name ?? (existing.name as string)
   const pick = (key: 'domain' | 'industry' | 'size' | 'location') =>
     input[key] === undefined ? (existing[key] as string | null) : input[key] || null
   await db
-    .prepare(`UPDATE companies SET name = ?, domain = ?, industry = ?, size = ?, location = ?, updated_at = ? WHERE owner_sub = ? AND id = ?`)
-    .bind(name, pick('domain'), pick('industry'), pick('size'), pick('location'), now(), owner, companyId)
+    .prepare(
+      `UPDATE companies SET name = ?, domain = ?, industry = ?, size = ?, location = ?, assignee_id = ?, updated_by = ?, updated_at = ? WHERE owner_sub = ? AND id = ?`,
+    )
+    .bind(
+      name,
+      pick('domain'),
+      pick('industry'),
+      pick('size'),
+      pick('location'),
+      input.assigneeId === undefined ? (existing.assignee_id as string | null) : input.assigneeId,
+      c.get('identity').userId,
+      now(),
+      owner,
+      companyId,
+    )
     .run()
   const row = await db.prepare(`${COMPANY_SELECT} WHERE co.owner_sub = ? AND co.id = ?`).bind(owner, companyId).first()
   return privateJson(c, { company: mapCompany(row as Record<string, unknown>) })

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { assigneeFilter, hasForeignLink, invalidAssignee } from '../assignment'
 import { forbidRecord } from '../permissions'
 import { TASK_SELECT, id, mapTask, now } from '../db'
 import type { AppContext } from '../env'
@@ -38,6 +39,11 @@ tasks.get('/', async (c) => {
     where.push('t.title LIKE ?')
     binds.push(`%${q.replace(/[%_]/g, '')}%`)
   }
+  const assignee = assigneeFilter(params.get('assignee'), c.get('identity').userId, 't.assignee_id')
+  if (assignee) {
+    where.push(assignee.sql)
+    if (assignee.bind) binds.push(assignee.bind)
+  }
   const clause = where.join(' AND ')
 
   const [rows, count] = await db.batch([
@@ -68,13 +74,21 @@ tasks.post('/', async (c) => {
   if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
   const input = parsed.value
   const title = input.title ?? ''
+  const deniedAssignee = await invalidAssignee(c, input.assigneeId)
+  if (deniedAssignee) return deniedAssignee
+  if (await hasForeignLink(c.get('db'), c.get('workspace').id, [
+    { table: 'contacts', id: input.contactId },
+    { table: 'deals', id: input.dealId },
+  ])) {
+    return fail(c, 'cross_workspace_link', 'That contact or deal belongs to another workspace.', 400)
+  }
 
   const result = await idempotent(c, 'tasks.create', async () => {
     const taskId = id()
     await db
       .prepare(
-        `INSERT INTO tasks (id, owner_sub, workspace_id, title, due_at, done_at, contact_id, deal_id, created_by, updated_by, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, owner_sub, workspace_id, title, due_at, done_at, contact_id, deal_id, assignee_id, created_by, updated_by, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         taskId,
@@ -84,6 +98,7 @@ tasks.post('/', async (c) => {
         input.dueAt ?? null,
         input.contactId ?? null,
         input.dealId ?? null,
+        input.assigneeId ?? null,
         owner,
         owner,
         now(),
@@ -107,17 +122,31 @@ tasks.patch('/:id', async (c) => {
   const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM tasks WHERE owner_sub = ? AND id = ?`).bind(owner, taskId).first<Record<string, unknown>>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
+  const deniedEdit = forbidRecord(c, 'update', existing)
+  if (deniedEdit) return deniedEdit
+  const deniedAssignee = await invalidAssignee(c, input.assigneeId)
+  if (deniedAssignee) return deniedAssignee
+  if (await hasForeignLink(db, c.get('workspace').id, [
+    { table: 'contacts', id: input.contactId },
+    { table: 'deals', id: input.dealId },
+  ])) {
+    return fail(c, 'cross_workspace_link', 'That contact or deal belongs to another workspace.', 400)
+  }
   const title = input.title ?? (existing.title as string)
   if (!title) return fail(c, 'validation_error', 'Title is required.', 400, { title: 'Required.' })
   const doneAt = input.done === undefined ? (existing.done_at as number | null) : input.done ? now() : null
   await db
-    .prepare(`UPDATE tasks SET title = ?, due_at = ?, done_at = ?, contact_id = ?, deal_id = ? WHERE owner_sub = ? AND id = ?`)
+    .prepare(
+      `UPDATE tasks SET title = ?, due_at = ?, done_at = ?, contact_id = ?, deal_id = ?, assignee_id = ?, updated_by = ? WHERE owner_sub = ? AND id = ?`,
+    )
     .bind(
       title,
       input.dueAt === undefined ? (existing.due_at as number | null) : input.dueAt,
       doneAt,
       input.contactId === undefined ? (existing.contact_id as string | null) : input.contactId,
       input.dealId === undefined ? (existing.deal_id as string | null) : input.dealId,
+      input.assigneeId === undefined ? (existing.assignee_id as string | null) : input.assigneeId,
+      c.get('identity').userId,
       owner,
       taskId,
     )

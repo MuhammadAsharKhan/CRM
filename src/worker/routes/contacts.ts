@@ -2,7 +2,8 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
-import { forbidRecord } from '../permissions'
+import { assigneeFilter, hasForeignLink, invalidAssignee } from '../assignment'
+import { forbidRecord, forbidUnless } from '../permissions'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapContact, mapDeal, mapFile, now } from '../db'
 import type { AppContext } from '../env'
 import { CONTACT_STATUSES } from '../../shared/types'
@@ -35,6 +36,11 @@ contacts.get('/', async (c) => {
     where.push('c.company_id = ?')
     binds.push(companyId)
   }
+  const assignee = assigneeFilter(c.req.query('assignee') ?? null, c.get('identity').userId, 'c.assignee_id')
+  if (assignee) {
+    where.push(assignee.sql)
+    if (assignee.bind) binds.push(assignee.bind)
+  }
   const clause = where.join(' AND ')
   const [rows, count] = await db.batch([
     db.prepare(`${CONTACT_SELECT} WHERE ${clause} ORDER BY ${sort} LIMIT ? OFFSET ?`).bind(...binds, paging.pageSize, paging.offset),
@@ -48,6 +54,41 @@ contacts.get('/', async (c) => {
     pageSize: paging.pageSize,
     hasMore: paging.offset + rows.results.length < total,
   })
+})
+
+// Bulk assign: one request, at most 200 records, all inside the caller's workspace.
+contacts.post('/assign', async (c) => {
+  const denied = forbidUnless(c, 'assign')
+  if (denied) return denied
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const body = json.body as { ids?: unknown; assigneeId?: unknown }
+  const ids = Array.isArray(body.ids) ? body.ids.filter((value): value is string => typeof value === 'string' && value.length <= 64) : []
+  if (!ids.length || ids.length > 200) return fail(c, 'validation_error', 'Choose between 1 and 200 records.', 400, { ids: '1–200 ids.' })
+  if (body.assigneeId !== null && body.assigneeId !== undefined && typeof body.assigneeId !== 'string') {
+    return fail(c, 'validation_error', 'Invalid assignee.', 400, { assigneeId: 'Invalid assignee.' })
+  }
+  const assigneeId = (body.assigneeId as string | null | undefined) ?? null
+  const deniedAssignee = await invalidAssignee(c, assigneeId)
+  if (deniedAssignee) return deniedAssignee
+
+  const db = c.get('db')
+  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
+  const placeholders = ids.map(() => '?').join(', ')
+  const rows = await db
+    .prepare(`SELECT created_by, assignee_id FROM contacts WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
+    .bind(owner, workspaceId, ...ids)
+    .all<{ created_by: string | null; assignee_id: string | null }>()
+  for (const row of rows.results) {
+    const recordDenied = forbidRecord(c, 'update', row)
+    if (recordDenied) return recordDenied
+  }
+  await db
+    .prepare(`UPDATE contacts SET assignee_id = ?, updated_by = ?, updated_at = ? WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
+    .bind(assigneeId, c.get('identity').userId, now(), owner, workspaceId, ...ids)
+    .run()
+  return privateJson(c, { ok: true, updated: rows.results.length })
 })
 
 contacts.get('/:id', async (c) => {
@@ -82,6 +123,12 @@ contacts.post('/', async (c) => {
   const body = parsed.value
   const firstName = body.firstName ?? ''
   const lastName = body.lastName ?? ''
+  const workspaceId = c.get('workspace').id
+  const deniedAssignee = await invalidAssignee(c, body.assigneeId)
+  if (deniedAssignee) return deniedAssignee
+  if (body.companyId && (await hasForeignLink(c.get('db'), workspaceId, [{ table: 'companies', id: body.companyId }]))) {
+    return fail(c, 'cross_workspace_link', 'That company belongs to another workspace.', 400)
+  }
 
   const result = await idempotent(c, 'contacts.create', async () => {
     const contactId = id()
@@ -89,14 +136,15 @@ contacts.post('/', async (c) => {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO contacts (id, owner_sub, workspace_id, company_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO contacts (id, owner_sub, workspace_id, company_id, assignee_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           contactId,
           owner,
           c.get('workspace').id,
           body.companyId ?? null,
+          body.assigneeId ?? null,
           firstName,
           lastName,
           body.email ?? null,
@@ -135,6 +183,13 @@ contacts.patch('/:id', async (c) => {
   const input = parsed.value
   const existing = await db.prepare(`SELECT * FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<Record<string, unknown>>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
+  const deniedEdit = forbidRecord(c, 'update', existing)
+  if (deniedEdit) return deniedEdit
+  const deniedAssignee = await invalidAssignee(c, input.assigneeId)
+  if (deniedAssignee) return deniedAssignee
+  if (input.companyId && (await hasForeignLink(db, c.get('workspace').id, [{ table: 'companies', id: input.companyId }]))) {
+    return fail(c, 'cross_workspace_link', 'That company belongs to another workspace.', 400)
+  }
   const merged = {
     firstName: input.firstName ?? (existing.first_name as string),
     lastName: input.lastName ?? (existing.last_name as string),
@@ -143,14 +198,28 @@ contacts.patch('/:id', async (c) => {
     title: input.title === undefined ? (existing.title as string | null) : input.title,
     status: input.status ?? (existing.status as string),
     companyId: input.companyId === undefined ? (existing.company_id as string | null) : input.companyId,
+    assigneeId: input.assigneeId === undefined ? (existing.assignee_id as string | null) : input.assigneeId,
   }
   if (!merged.firstName) return fail(c, 'validation_error', 'First name is required.', 400, { firstName: 'Required.' })
   await db
     .prepare(
-      `UPDATE contacts SET first_name = ?, last_name = ?, email = ?, phone = ?, title = ?, status = ?, company_id = ?, updated_at = ?
+      `UPDATE contacts SET first_name = ?, last_name = ?, email = ?, phone = ?, title = ?, status = ?, company_id = ?, assignee_id = ?, updated_by = ?, updated_at = ?
        WHERE owner_sub = ? AND id = ?`,
     )
-    .bind(merged.firstName, merged.lastName, merged.email, merged.phone, merged.title, merged.status, merged.companyId, now(), owner, contactId)
+    .bind(
+      merged.firstName,
+      merged.lastName,
+      merged.email,
+      merged.phone,
+      merged.title,
+      merged.status,
+      merged.companyId,
+      merged.assigneeId,
+      c.get('identity').userId,
+      now(),
+      owner,
+      contactId,
+    )
     .run()
   const row = await db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId).first()
   return privateJson(c, { contact: mapContact(row as Record<string, unknown>) })

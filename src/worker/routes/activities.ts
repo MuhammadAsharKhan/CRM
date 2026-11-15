@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
+import { hasForeignLink } from '../assignment'
 import { forbidRecord } from '../permissions'
 import { ACTIVITY_SELECT, id, mapActivity, now } from '../db'
 import type { AppContext } from '../env'
@@ -75,6 +76,14 @@ activities.post('/', async (c) => {
       const deal = await db.prepare(`SELECT company_id FROM deals WHERE owner_sub = ? AND id = ?`).bind(owner, dealId).first<{ company_id: string | null }>()
       if (!deal) return { status: 404, body: { error: 'not_found', message: 'Not found.' } }
       companyId = deal.company_id
+    }
+    if (
+      await hasForeignLink(db, c.get('workspace').id, [
+        { table: 'contacts', id: contactId },
+        { table: 'deals', id: dealId },
+      ])
+    ) {
+      return { status: 400, body: { error: 'cross_workspace_link', message: 'That contact or deal belongs to another workspace.' } }
     }
     const statements = [
       db

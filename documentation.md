@@ -262,7 +262,7 @@ Every failure returns one envelope, never cached:
 
 | Status | Codes | Meaning |
 | --- | --- | --- |
-| `400` | `validation_error`, `invalid_json` | A field failed the shared schema, or the body is not JSON |
+| `400` | `validation_error`, `invalid_json`, `invalid_assignee`, `cross_workspace_link` | A field failed the shared schema, the body is not JSON, the assignee is not an active member, or a link points outside the workspace |
 | `401` | `unauthenticated` | The identity provider returned no user |
 | `403` | `forbidden`, `access_revoked` | Mutation from a foreign/absent Origin, or a deactivated account/membership |
 | `404` | `not_found` | Record not found (or not owned by this workspace) |
@@ -270,6 +270,8 @@ Every failure returns one envelope, never cached:
 | `413` | `payload_too_large` | Upload over the size limit |
 | `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
 | `503` | `database_missing`, `storage_missing`, `migration_required` | Setup/migration problem; the app renders the setup screen |
+
+**Assignment and attribution.** Companies, contacts, deals and tasks carry `assignee_id`, `created_by` and `updated_by` (activities: `actor_id`; files: `uploaded_by`), and every record response includes them. `assigneeId` is accepted on create/update for those four record types and must be an active member of the workspace (`400 invalid_assignee`). Lists accept `assignee=mine|unassigned|<userId>`. `POST /api/contacts/assign` and `POST /api/deals/assign` take `{ ids: string[], assigneeId: string | null }` (1–200 ids) and update only rows in the caller's workspace; a member may only reassign records they created or are assigned to. Links between records are checked against the workspace (`400 cross_workspace_link`).
 
 **Permissions.** `src/worker/permissions.ts` holds the role matrix from `docs/multiuser-design.md` §5 and is mounted as `requirePermission` in front of every API route: the HTTP method picks the action (GET/HEAD view, POST create, PATCH/PUT update, DELETE delete) and the resolved workspace's role decides. Members may update and delete only records they created or are assigned to (`forbidRecord` in each delete handler, reading `created_by`/`actor_id`/`uploaded_by` and `assignee_id`); viewers are read-only; `POST /api/workspace/reset` and `DELETE /api/workspace/data` additionally require `destructive`, i.e. the owner.
 
@@ -350,7 +352,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 75 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 81 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -371,6 +373,7 @@ npm run test:unit # migrations only, no server
 | `tests/workspace.test.mjs` | `/me` reports the resolved workspace and role; `X-Workspace-Id` and query hints cannot change scope |
 | `tests/permissions.test.mjs` | the full 4 × 10 role/action matrix, ownership rules, `uploaded_by`/`actor_id` ownership, `assigned` visibility |
 | `tests/ownership.test.mjs` | the real Worker run in-process (bundled + SQLite shim): one of every record type lands with a workspace and attribution, member deletes only own/assigned, viewer read-only, owner-only destructive actions |
+| `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned |
 
 Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.
 

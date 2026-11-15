@@ -56,6 +56,7 @@ function nullable(value: string | undefined): string | null | undefined {
 }
 
 export type ContactPayload = {
+  assigneeId?: string | null
   firstName?: string
   lastName?: string
   email?: string | null
@@ -63,6 +64,17 @@ export type ContactPayload = {
   title?: string | null
   status?: (typeof CONTACT_STATUSES)[number]
   companyId?: string | null
+}
+
+/** `assigneeId` is any active member id, or null to leave a record unassigned. */
+function parseAssignee(raw: Record<string, unknown>, fields: FieldErrors, value: { assigneeId?: string | null }, mode: 'create' | 'update') {
+  if (raw.assigneeId === undefined) {
+    if (mode === 'create') value.assigneeId = null
+    return
+  }
+  if (raw.assigneeId === null || raw.assigneeId === '') value.assigneeId = null
+  else if (typeof raw.assigneeId !== 'string' || raw.assigneeId.length > 64) fields.assigneeId = 'Invalid assignee.'
+  else value.assigneeId = raw.assigneeId
 }
 
 export function parseContact(body: unknown, mode: 'create' | 'update'): Parsed<ContactPayload> {
@@ -102,10 +114,13 @@ export function parseContact(body: unknown, mode: 'create' | 'update'): Parsed<C
     else value.companyId = raw.companyId
   } else if (mode === 'create') value.companyId = null
 
+  parseAssignee(raw, fields, value, mode)
+
   return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
 }
 
 export type CompanyPayload = {
+  assigneeId?: string | null
   name?: string
   domain?: string | null
   industry?: string | null
@@ -138,10 +153,13 @@ export function parseCompany(body: unknown, mode: 'create' | 'update'): Parsed<C
     else value.size = raw.size as CompanyPayload['size']
   } else if (mode === 'create') value.size = 'Unknown'
 
+  parseAssignee(raw, fields, value, mode)
+
   return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
 }
 
 export type DealPayload = {
+  assigneeId?: string | null
   title?: string
   companyId?: string | null
   contactId?: string | null
@@ -190,6 +208,8 @@ export function parseDeal(body: unknown, mode: 'create' | 'update'): Parsed<Deal
     else value.closeDate = raw.closeDate
   } else if (mode === 'create') value.closeDate = null
 
+  parseAssignee(raw, fields, value, mode)
+
   // Move fields: validated but never mass-assigned elsewhere.
   for (const key of ['afterId', 'beforeId'] as const) {
     if (raw[key] === undefined) continue
@@ -207,6 +227,7 @@ export function parseDeal(body: unknown, mode: 'create' | 'update'): Parsed<Deal
 }
 
 export type TaskPayload = {
+  assigneeId?: string | null
   title?: string
   dueAt?: number | null
   done?: boolean
@@ -246,6 +267,8 @@ export function parseTask(body: unknown, mode: 'create' | 'update'): Parsed<Task
     else if (typeof raw[key] !== 'string' || (raw[key] as string).length > 64) fields[key] = 'Invalid id.'
     else value[key] = raw[key] as string
   }
+
+  parseAssignee(raw, fields, value, mode)
 
   return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
 }

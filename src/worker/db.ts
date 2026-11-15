@@ -91,6 +91,9 @@ export function mapCompany(r: Row) {
     size: (r.size as string | null) ?? null,
     location: (r.location as string | null) ?? null,
     hue: Number(r.hue ?? 220),
+    assigneeId: (r.assignee_id as string | null) ?? null,
+    createdBy: (r.created_by as string | null) ?? null,
+    updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
     ...(r.contact_count !== undefined ? { contactCount: Number(r.contact_count) } : {}),
@@ -113,6 +116,9 @@ export function mapContact(r: Row) {
     avatarKey: (r.avatar_key as string | null) ?? null,
     hue: Number(r.hue ?? 220),
     lastActivityAt: Number(r.last_activity_at),
+    assigneeId: (r.assignee_id as string | null) ?? null,
+    createdBy: (r.created_by as string | null) ?? null,
+    updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   }
@@ -132,6 +138,9 @@ export function mapDeal(r: Row) {
     position: Number(r.position ?? 0),
     version: Number(r.version ?? 0),
     closeDate: (r.close_date as string | null) ?? null,
+    assigneeId: (r.assignee_id as string | null) ?? null,
+    createdBy: (r.created_by as string | null) ?? null,
+    updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   }
@@ -147,6 +156,7 @@ export function mapActivity(r: Row) {
     companyId: (r.company_id as string | null) ?? null,
     contactName: (r.contact_name as string | null) ?? null,
     dealTitle: (r.deal_title as string | null) ?? null,
+    actorId: (r.actor_id as string | null) ?? null,
     createdAt: Number(r.created_at),
   }
 }
@@ -161,6 +171,9 @@ export function mapTask(r: Row) {
     dealId: (r.deal_id as string | null) ?? null,
     contactName: (r.contact_name as string | null) ?? null,
     dealTitle: (r.deal_title as string | null) ?? null,
+    assigneeId: (r.assignee_id as string | null) ?? null,
+    createdBy: (r.created_by as string | null) ?? null,
+    updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
   }
 }
@@ -174,6 +187,7 @@ export function mapFile(r: Row) {
     contactId: (r.contact_id as string | null) ?? null,
     dealId: (r.deal_id as string | null) ?? null,
     companyId: (r.company_id as string | null) ?? null,
+    uploadedBy: (r.uploaded_by as string | null) ?? null,
     createdAt: Number(r.created_at),
   }
 }
