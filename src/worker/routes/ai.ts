@@ -4,7 +4,7 @@ import { AI_DAILY_CAP, buildDraftMessages, consumeAiCall, runAiDraft, type Draft
 import { privateJson } from '../auth'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
-import { bumpUsage, nextResetAt, platformStatus, planLimit, serviceBusy } from '../limits'
+import { bumpUsage, platformStatus, planLimit, serviceBusy } from '../limits'
 import type { AiDraftType } from '../../shared/types'
 
 const TYPES: readonly AiDraftType[] = ['followup', 'summary', 'next_step']
@@ -87,7 +87,6 @@ ai.post('/draft', async (c) => {
       limit: AI_DAILY_CAP,
       used: AI_DAILY_CAP,
       status: 429,
-      resetAt: nextResetAt(),
       message: `This workspace has used its ${AI_DAILY_CAP} free-plan AI drafts for today. It resets at 00:00 UTC.`,
     })
   }

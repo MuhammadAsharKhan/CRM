@@ -5,21 +5,16 @@
 
 import type { AiDraftType } from '../shared/types'
 import type { Env } from './env'
-import { FREE_LIMITS } from './limits'
+import { FREE_LIMITS, utcDay } from './limits'
 
 export const AI_DAILY_CAP = FREE_LIMITS.aiCallsPerDay
-
-/** UTC day key, matching Workers AI's own daily reset (00:00 UTC). */
-function aiDay(at = Date.now()): string {
-  return new Date(at).toISOString().slice(0, 10)
-}
 
 /**
  * Takes one call from the workspace's daily allowance. Returns null when the
  * cap is already spent; the UPDATE is guarded, so the count never exceeds it.
  */
 export async function consumeAiCall(db: D1Database, workspaceId: string): Promise<{ remaining: number } | null> {
-  const day = aiDay()
+  const day = utcDay()
   const claimed = await db
     .prepare(
       `INSERT INTO ai_usage (workspace_id, day, count) VALUES (?, ?, 1)

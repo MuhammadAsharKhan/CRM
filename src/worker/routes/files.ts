@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 
 import { fail } from '../http'
 import { isImageMime, sniffMime } from '../file-type'
@@ -21,6 +21,16 @@ function requireBucket(bucket: R2Bucket | undefined) {
     throw Object.assign(new Error('No file storage is attached yet. Add R2 storage named FILES and redeploy.'), { status: 503 })
   }
   return bucket
+}
+
+/** The 500 MB refusal, worded once for both upload paths. */
+function storageLimit(c: Context<AppContext>, used: number) {
+  return planLimit(c, {
+    metric: 'r2_bytes',
+    limit: FREE_LIMITS.storageBytes,
+    used,
+    message: `This workspace is at its ${formatBytes(FREE_LIMITS.storageBytes)} free-plan file storage (${formatBytes(used)} used). Delete a file to upload another.`,
+  })
 }
 
 files.onError((error, c) => {
@@ -63,14 +73,7 @@ files.post('/', async (c) => {
   // The workspace's 500 MB is checked after the per-file rule, so the message
   // names whichever limit was actually hit.
   const used = await storageBytes(db, workspaceId)
-  if (used + file.size > FREE_LIMITS.storageBytes) {
-    return planLimit(c, {
-      metric: 'r2_bytes',
-      limit: FREE_LIMITS.storageBytes,
-      used,
-      message: `This workspace is at its ${formatBytes(FREE_LIMITS.storageBytes)} free-plan file storage (${formatBytes(used)} used). Delete a file to upload another.`,
-    })
-  }
+  if (used + file.size > FREE_LIMITS.storageBytes) return storageLimit(c, used)
 
   const fileId = id()
   const key = `${workspaceId}/${fileId}`
@@ -152,14 +155,7 @@ files.put('/avatar/:contactId', async (c) => {
   if (file.size > FREE_LIMITS.avatarBytes) return fail(c, 'payload_too_large', 'Images are limited to 4 MB.', 413)
   // Replacing an avatar frees the old one, so only the difference is charged.
   const used = (await storageBytes(db, workspaceId)) - Number(contact.avatar_bytes ?? 0)
-  if (used + file.size > FREE_LIMITS.storageBytes) {
-    return planLimit(c, {
-      metric: 'r2_bytes',
-      limit: FREE_LIMITS.storageBytes,
-      used,
-      message: `This workspace is at its ${formatBytes(FREE_LIMITS.storageBytes)} free-plan file storage (${formatBytes(used)} used). Delete a file to upload another.`,
-    })
-  }
+  if (used + file.size > FREE_LIMITS.storageBytes) return storageLimit(c, used)
   const key = `${workspaceId}/avatars/${contactId}/${crypto.randomUUID()}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
   await db

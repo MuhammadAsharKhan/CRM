@@ -62,7 +62,7 @@ export function utcDay(at = Date.now()): string {
 }
 
 /** The next 00:00 UTC, as a timestamp. */
-export function nextResetAt(at = Date.now()): number {
+function nextResetAt(at = Date.now()): number {
   const start = Math.floor(at / DAY_MS) * DAY_MS
   return start + DAY_MS
 }
@@ -90,15 +90,6 @@ export async function bumpUsage(db: D1Database, workspaceId: string, changes: Pa
         .bind(workspaceId, day, metric, Math.round(Number(by))),
     ),
   )
-}
-
-/** Today's value of one counter. */
-export async function usageToday(db: D1Database, workspaceId: string, metric: UsageMetric, at = Date.now()): Promise<number> {
-  const row = await db
-    .prepare(`SELECT count FROM usage_counters WHERE workspace_id = ? AND period = ? AND metric = ?`)
-    .bind(workspaceId, utcDay(at), metric)
-    .first<{ count: number }>()
-  return Number(row?.count ?? 0)
 }
 
 /** Contacts + companies + deals in one workspace. */
@@ -165,9 +156,6 @@ export async function refundDaily(db: D1Database, workspaceId: string, metric: U
 
 export interface PlatformStatus {
   degraded: boolean
-  requests: number
-  writes: number
-  neurons: number
   resetAt: number
 }
 
@@ -187,15 +175,9 @@ export async function platformStatus(db: D1Database, at = Date.now()): Promise<P
   const neurons = (totals.get('ai_calls') ?? 0) * NEURONS_PER_AI_CALL
   return {
     degraded: requests >= PLATFORM_BUDGET.requestsPerDay || writes >= PLATFORM_BUDGET.writesPerDay || neurons >= PLATFORM_BUDGET.neuronsPerDay,
-    requests,
-    writes,
-    neurons,
     resetAt: nextResetAt(at),
   }
 }
-
-/** The human sentence every cap returns, in the product's voice. */
-export const LIMIT_MESSAGE = 'Free plan limit reached — remove unused records or wait until reset.'
 
 /**
  * The one shape a cap returns: `{ error: 'plan_limit', limit, used, resetsAt }`.
@@ -203,22 +185,21 @@ export const LIMIT_MESSAGE = 'Free plan limit reached — remove unused records 
  */
 export function planLimit(
   c: Context<AppContext>,
-  input: { metric: string; limit: number; used: number; message: string; status?: 402 | 429; resetAt?: number },
+  input: { metric: string; limit: number; used: number; message: string; status?: 402 | 429 },
 ) {
   const status = input.status ?? 402
-  const resetAt = input.resetAt ?? nextResetAt()
   c.header('Cache-Control', 'private, no-store')
   if (status === 429) c.header('Retry-After', retryAfterSeconds())
   return c.json(
-    { error: 'plan_limit' as const, message: input.message, metric: input.metric, limit: input.limit, used: input.used, resetsAt: resetAt },
+    { error: 'plan_limit' as const, message: input.message, metric: input.metric, limit: input.limit, used: input.used, resetsAt: nextResetAt() },
     status,
   )
 }
 
 /** Pauses expensive work while the deployment is near a platform limit. */
-export function serviceBusy(c: Context<AppContext>, status: PlatformStatus, at = Date.now()) {
+export function serviceBusy(c: Context<AppContext>, status: PlatformStatus) {
   c.header('Cache-Control', 'private, no-store')
-  c.header('Retry-After', retryAfterSeconds(at))
+  c.header('Retry-After', retryAfterSeconds())
   return c.json(
     {
       error: 'service_busy' as const,
@@ -232,12 +213,16 @@ export function serviceBusy(c: Context<AppContext>, status: PlatformStatus, at =
 /** The Settings → Usage snapshot. */
 export async function usageSnapshot(db: D1Database, workspaceId: string): Promise<Usage> {
   const at = Date.now()
-  const [records, storage, members, ai, webhooks, platform] = await Promise.all([
+  const [records, storage, members, ai, emails, webhooks, platform] = await Promise.all([
     recordCount(db, workspaceId),
     storageBytes(db, workspaceId),
     memberCount(db, workspaceId),
     db
       .prepare(`SELECT count FROM ai_usage WHERE workspace_id = ? AND day = ?`)
+      .bind(workspaceId, utcDay(at))
+      .first<{ count: number }>(),
+    db
+      .prepare(`SELECT count FROM usage_counters WHERE workspace_id = ? AND period = ? AND metric = 'emails'`)
       .bind(workspaceId, utcDay(at))
       .first<{ count: number }>(),
     db.prepare(`SELECT COUNT(*) AS n FROM webhooks WHERE workspace_id = ?`).bind(workspaceId).first<{ n: number }>(),
@@ -253,7 +238,7 @@ export async function usageSnapshot(db: D1Database, workspaceId: string): Promis
     storage: meter(storage, FREE_LIMITS.storageBytes, 'bytes'),
     members: meter(members, FREE_LIMITS.members),
     aiCalls: meter(Number(ai?.count ?? 0), FREE_LIMITS.aiCallsPerDay),
-    emails: meter(await usageToday(db, workspaceId, 'emails', at), FREE_LIMITS.emailsPerDay),
+    emails: meter(Number(emails?.count ?? 0), FREE_LIMITS.emailsPerDay),
     webhooks: meter(Number(webhooks?.n ?? 0), FREE_LIMITS.webhooks),
   }
 }
@@ -307,7 +292,7 @@ export const enforceRecordCapacity: MiddlewareHandler<AppContext> = async (c, ne
       metric: 'records',
       limit: FREE_LIMITS.records,
       used,
-      message: `This workspace is at its ${FREE_LIMITS.records.toLocaleString('en-US')}-record free-plan limit. ${LIMIT_MESSAGE}`,
+      message: `This workspace is at its ${FREE_LIMITS.records.toLocaleString('en-US')}-record free-plan limit. Remove unused records or wait until reset.`,
     })
   }
   await next()
