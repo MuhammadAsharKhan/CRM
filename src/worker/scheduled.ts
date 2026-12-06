@@ -7,6 +7,7 @@ import type { Env } from './env'
 import { resetDemoWorkspace } from './routes/demo'
 import { renderEmail } from '../shared/email'
 import { CLOSED_STAGES, stepsFor, type StepRow } from './sequences'
+import { processWebhookDeliveries } from './webhooks'
 
 export const CRON_SEQUENCES = '*/15 * * * *'
 export const CRON_ROTTING = '0 7 * * *'
@@ -249,6 +250,8 @@ export async function runScheduled(cron: string, env: Env): Promise<void> {
   switch (cron) {
     case CRON_SEQUENCES:
       await runSequences(env)
+      // Webhook deliveries share the 15-minute window; the queue is claim-guarded.
+      await processWebhookDeliveries(env)
       return
     case CRON_ROTTING:
       await runRotting(env)

@@ -2,6 +2,7 @@ import { ArrowDownRight, ArrowUpRight, BarChart3, MessageSquare, Users } from 'l
 import { Link } from 'react-router'
 
 import { AreaChart, StageBars } from '../components/charts'
+import { ForecastWidget, GoalGauges } from '../components/Differentiators'
 import { Badge, Card, Checkbox, EmptyState, ErrorState, PageHeader, Skeleton } from '../components/ui'
 import { activityIcon } from '../lib/activity'
 import { api, useApiMutation, useMe, useOverview } from '../lib/api'
@@ -77,6 +78,13 @@ export function Overview() {
             </Card>
           ))
         )}
+      </div>
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        <div className="lg:col-span-2">
+          <ForecastWidget />
+        </div>
+        <GoalGauges />
       </div>
 
       <div className="mt-3 grid gap-3 lg:grid-cols-3">

@@ -72,7 +72,14 @@ export async function createHarness() {
     FIREBASE_PROJECT_ID: TEST_PROJECT_ID,
     FIREBASE_AUTH_EMULATOR_HOST: TEST_EMULATOR_HOST,
   }
-  const executionCtx = { waitUntil() {}, passThroughOnException() {} }
+  // waitUntil work is collected so a test can await what a request scheduled.
+  const pending = []
+  const executionCtx = {
+    waitUntil(promise) {
+      pending.push(Promise.resolve(promise))
+    },
+    passThroughOnException() {},
+  }
 
   let caller = DEFAULT_USER
 
@@ -134,6 +141,8 @@ export async function createHarness() {
       env,
       executionCtx,
     )
+    // The handler defers to waitUntil; wait for those jobs before returning.
+    while (pending.length) await Promise.all(pending.splice(0))
   }
 
   return { app, worker, db, bucket, env, request, upload, cron, sql, one, setRole, me, actAs, caller: () => caller }

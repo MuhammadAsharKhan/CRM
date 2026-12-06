@@ -25,7 +25,12 @@ A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as
 | **Cadences** | Ordered steps (delay in days, then send a template or create a task) that enroll contacts, optionally attached to a deal. A 15-minute cron executes due steps in batches and advances or completes them; a reply from the contact or a closed deal stops the enrollment automatically. Enroll from a contact or the deal drawer. |
 | **Deal health** | Each deal carries a next step and its due time. A daily cron flags deals whose next step is due and that have no activity for the workspace's `rot_days` (default 14), notifies the assignee, and clears the flag on the next activity. The board card shows a red dot, the list a "Rotting" filter. |
 | **Notifications** | An activity mentioning `@[Name](userId)` notifies each mentioned active member. The shell polls `/api/notifications` every 30 seconds, shows an unread badge and a dropdown, and marks items read. The cron jobs use the same inbox for rotting deals. |
-| **Settings** | Rename workspace, manage custom fields, pipelines, email templates, cadences and rotting threshold, lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
+| **Forecast & goals** | `GET /api/forecast?period=month\|quarter` returns weighted value (value × stage probability), best case and committed, split by pipeline and by owner. Goals hold a target per period, metric (`revenue`, `deals_won`) and optionally a person; their actual is computed from won deals. The overview shows the forecast widget and a goal gauge with progress bars. |
+| **Audit log** | Every successful create, update and delete writes one `audit_events` row (actor, action, target, metadata) from a single middleware, so no route can forget it. Owners and admins read it at `GET /api/audit` with actor/action filters and paging; Settings renders the table. |
+| **Share links** | A deal or company can be shared as a read-only public link (random token, only its SHA-256 hash stored, 1–365 day expiry, revocable). `GET /api/public/share/:token` returns a redacted payload and `GET /s/:token` renders a standalone page — never an email, phone or activity note. |
+| **Webhooks** | Owner/admin can register https endpoints for deal/contact/company events. Deliveries queue in `webhook_deliveries`, POST JSON with `X-CRM-Signature: sha256=<hmac>` and are retried three times with backoff by the 15-minute cron. The URL guard rejects non-https, credentials in the URL and private/loopback/metadata addresses. |
+| **AI drafting (optional)** | With the Workers AI binding, `POST /api/ai/draft` drafts a follow-up, an account summary or a next step from the record's public fields and its last five activities. A hard per-workspace cap (50 calls/day) is enforced through `ai_usage` (429 when spent). Without the binding the API answers `503 ai_unavailable` and `/me` reports `ai.available: false`, so the buttons disappear. Drafts are editable. |
+| **Settings** | Rename workspace, manage custom fields, pipelines, email templates, cadences, rotting threshold, goals, share links, webhooks, the audit log, lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
 | **Accounts** | Firebase sign-in with Google or email/password, an invitation flow (`/invite/:token`), and a three-step onboarding that names the workspace, picks its timezone, chooses sample data and invites teammates. |
 | **Marketing + demo** | A public landing page at `/`, and `/demo` — a seeded, read-only workspace anyone can browse before signing up. |
 
@@ -227,7 +232,19 @@ Indexes: `(workspace_id, stage, position)`, `(workspace_id, pipeline_id, stage)`
 | `sequence_enrollments` | `id`, `workspace_id`, `sequence_id`, `contact_id`, `deal_id`, `current_step`, `next_run_at`, `status` (`active`/`paused`/`completed`/`stopped`), `stopped_reason`. Indexed on `(status, next_run_at)` for the cron walk, with a partial unique index that makes re-enrolling a live contact a no-op |
 | `notifications` | `id`, `workspace_id`, `user_id`, `type` (`mention`/`rotting`/`sequence`), `title`, `body`, `link`, `read_at`, `created_at` |
 
-`deals` gained `next_step`, `next_step_at` and `rot_flagged_at`; `activities` gained `direction` (`in`/`out`); `workspaces` gained `rot_days` (default 14). Migration `0011_automation.sql` adds all of it, so `SCHEMA_VERSION` is 11.
+`deals` gained `next_step`, `next_step_at` and `rot_flagged_at`; `activities` gained `direction` (`in`/`out`); `workspaces` gained `rot_days` (default 14). Migration `0011_automation.sql` adds all of it.
+
+### Differentiator tables
+
+| Table | Purpose |
+| --- | --- |
+| `goals` | `id`, `workspace_id`, `period` (`month`/`quarter`), `metric` (`revenue`/`deals_won`), `target`, `user_id` (NULL = workspace). Unique on `(workspace_id, period, metric, COALESCE(user_id, ''))` so saving retargets |
+| `share_links` | `id`, `workspace_id`, `entity_type` (`deal`/`company`), `entity_id`, `token_hash` (unique), `expires_at`, `created_by`, `revoked_at`. The raw token is never stored |
+| `webhooks` | `id`, `workspace_id`, `url`, `events` JSON, `secret`, `active` |
+| `webhook_deliveries` | one row per attempt: `event`, `payload`, `attempts`, `next_attempt_at`, `status` (`pending`/`delivered`/`failed`), `last_error`. Indexed on `(status, next_attempt_at)` for the cron walk |
+| `ai_usage` | `(workspace_id, day)` → `count`, incremented with a guarded upsert so the cap cannot be exceeded |
+
+Migration `0012_differentiators.sql` adds these plus the audit actor index, so `SCHEMA_VERSION` is 12.
 
 ### `activities`
 `id` PK, `workspace_id`, `kind` (`note | call | email | meeting | stage | file | created`), `body`, `contact_id`, `deal_id`, `company_id`, `actor_id`, `created_at`.
@@ -254,6 +271,7 @@ Base path `/api`. All responses are JSON unless a file is streamed. Every `/api/
 | `GET` | `/api/health` | `{ ok, status, appVersion, instanceId, schemaVersion, appliedSchemaVersion, checkedAt, checks }` — no customer data (see §14) |
 | `GET` | `/api/invitations/:token` | Invitation preview: `{ workspaceName, role, email, inviterName, expiresAt }` — the only invitation data an unsigned-in visitor may see |
 | `GET` | `/f/:slug` | A lead form rendered as minimal HTML (embeddable: `frame-ancestors *`, no `X-Frame-Options`); `404` when the form is missing or inactive |
+| `GET` | `/api/public/share/:token` · `/s/:token` | A shared deal/company as JSON or a standalone HTML page; the token is the only credential. `404` when expired, revoked or unknown |
 | `POST` | `/api/public/forms/:slug` | A lead submission (JSON or form-encoded) from any origin and without a token: honeypot field `company_website`, 10 requests/min per IP (`429 rate_limited`), creates a contact (+ optional deal) and a submission row, `404` when inactive |
 | `GET` `POST` … | `/api/demo/*` | The public read-only demo. Same routers as the workspace API mounted under `/api/demo`, resolved to one fixed workspace (`demo_mode = 1`). Every non-`GET` returns `403 read_only_demo`. `GET /api/demo/me` is the demo's own `/me`. |
 
@@ -311,6 +329,18 @@ Identity comes from one provider (`src/worker/identity.ts`); the workspace comes
 | `GET` | `/api/notifications` | `{ items: Notification[], unread }` — the latest 20 for the caller, with an unread count; polled every 30 s |
 | `POST` | `/api/notifications/:id/read` · `/api/notifications/read-all` | Marks one notification, or all of them, read |
 | `PATCH` | `/api/workspace/automation` | `{ rotDays }` — the workspace's rotting threshold (owner/admin) |
+| `GET` | `/api/forecast?period=month\|quarter` | `{ period, start, end, weighted, bestCase, committed, openCount, wonCount, byPipeline[], byOwner[] }` |
+| `GET` `POST` | `/api/goals?period=` | Goals with their computed `actual`; save `{ period, metric, target, userId? }` (owner/admin, upserts the scope) |
+| `PATCH` `DELETE` | `/api/goals/:id` | Retarget or remove a goal (owner/admin) |
+| `GET` | `/api/audit?page&pageSize&actorId&action` | `{ items, total, page, pageSize, hasMore }` — owner/admin only (`manage_audit`) |
+| `GET` `POST` | `/api/share-links` | Active and revoked links with their entity label; create `{ entityType, entityId, ttlDays }` → `{ link, url: '/s/<token>' }` (owner/admin) |
+| `DELETE` | `/api/share-links/:id` | Revokes the link (the row and its audit trail stay) |
+| `GET` | `/api/public/share/:token` | The redacted public payload; `404` when expired, revoked, unknown or the record is gone |
+| `GET` | `/s/:token` | The same payload as a standalone HTML page (`noindex`) |
+| `GET` `POST` | `/api/webhooks` | List (never the secret) and create `{ url, events, active? }` → returns the signing secret once (owner/admin) |
+| `PATCH` `DELETE` | `/api/webhooks/:id` | Pause/resume, change URL or events, delete (owner/admin) |
+| `POST` | `/api/webhooks/:id/test` | Queues one `ping` delivery for the next cron run |
+| `POST` | `/api/ai/draft` | `{ type: followup\|summary\|next_step, recordType, recordId }` → `{ text, remaining }`; `503 ai_unavailable` without the binding, `429` past the daily cap |
 | `GET` | `/api/duplicates?entity=contacts\|companies` | `{ entity, scanned, clusters }`; clusters carry `reason` (`email`/`phone`/`domain`/`name`), the shared `key` and `records` (≤ 500 rows scanned) |
 | `POST` | `/api/merge` | `{ entity, primaryId, mergeIds: string[] }` (≤ 20). Moves children, fills blanks, deletes the secondaries and returns `{ merged, primaryId, record }`. Owner/admin or the record owner; a foreign id is `404` |
 | `POST` | `/api/import/contacts\|companies\|deals` | multipart `file` (CSV ≤ 2 MB, ≤ 5,000 rows). Without `commit` it returns `{ columns, mapping, targets, rows (10), total }`; with `commit=1` and a `mapping` JSON it imports in batches of 50 and returns `{ created, skipped, errors: [{ row, message }] }` |
@@ -367,6 +397,9 @@ Rules enforced in code:
 - **Files addressed by row id.** R2 keys are `<workspace_id>/<uuid>` (avatars `<workspace_id>/avatars/<contactId>/<uuid>`), and a download first looks up the D1 row inside the caller's workspace — a key is never accepted from the client. Responses set `X-Content-Type-Options: nosniff` and a sanitised `Content-Disposition` filename.
 - **Input hygiene.** `src/shared/schemas.ts` validates every write (types, lengths, enums, dates) and is shared with the forms; over-long input is rejected, never silently cut; search terms strip `%` and `_`; all SQL is parameterised; only whitelisted fields are readable, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
 - **Security headers.** Every response (HTML, JS, JSON, downloads) carries CSP (`default-src 'self'`, `script-src 'self'` in production, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, COOP/CORP `same-origin`, and HSTS over HTTPS. No CORS headers are emitted and the app sets no cookies.
+- **Share links.** Only a SHA-256 hash of the token is stored, so a database dump cannot be replayed. Payloads are built from an explicit field list; contact emails, phones, activity notes and custom data never appear. The page sends `noindex` and `no-store`.
+- **Webhooks.** The URL guard is lexical (https only, public hostname, no credentials, private/loopback/link-local/metadata ranges). Deliveries are signed with HMAC-SHA256 over the exact body with a per-webhook secret shown once, and the queue is claim-guarded so a retried cron run cannot double-send.
+- **Audit and AI.** The audit log is owner/admin only (`manage_audit`), scoped to the resolved workspace. AI prompts are built from the caller's record and its own activities (workspace-filtered); the daily counter is a guarded upsert, so two concurrent requests cannot exceed the cap.
 - **Automation.** Templates, cadences and notifications are scoped like every other table: the cron jobs select `workspace_id` from the row they act on and write with it, and the per-record endpoints resolve the record inside the caller's workspace first. Template/sequence edits require `manage_settings`; previewing and sending need only membership. Brevo/Resend keys are Worker secrets read from `env`, never sent to the browser or logged. Mention parsing only notifies users who are active members of the same workspace.
 - **Rate limiting.** D1 fixed-window counters (`rate_limits`): mutate 300/min, search 120/min, `/api/overview` 60/min, uploads 30/min. Over the limit → `429 rate_limited` with `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`.
 - **Uploads.** The stored MIME is sniffed from the bytes (PNG/JPEG/GIF/WebP/PDF/ZIP/text/CSV); a declared image whose bytes are not an image is refused; only raster images render `inline`, everything else is `attachment`; keys are server-generated `<owner>/<uuid>`. Malware is not scanned — decision and residual risk in `docs/decisions.md` (D-009) and `docs/threat-model.md`.
@@ -405,7 +438,8 @@ Rules enforced in code:
 - `r2_buckets`: binding `FILES`, bucket `crm-files`
 - `kv_namespaces`: `FIREBASE_PUBLIC_JWK_CACHE_KV` — caches Google's signing keys between requests
 - `vars.FIREBASE_PROJECT_ID`: the Firebase project ID tokens must belong to (placeholder committed)
-- `triggers.crons`: `*/15 * * * *` (cadence steps), `0 7 * * *` (rotting deals) and `0 3 * * *` (nightly demo reset)
+- `triggers.crons`: `*/15 * * * *` (cadence steps and webhook deliveries), `0 7 * * *` (rotting deals) and `0 3 * * *` (nightly demo reset)
+- `ai`: binding `AI` (Workers AI). Optional: without it the AI buttons are hidden and `/api/ai/draft` answers `503 ai_unavailable`
 - `vars`: `BREVO_API_KEY` or `RESEND_API_KEY` (an optional Worker secret, never client config) turns on real sending; `EMAIL_FROM` sets the sender, which must be a verified address at the provider. Without a key, email actions fall back to a `mailto:` draft
 - `observability`: enabled
 
@@ -441,7 +475,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 171 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 197 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -475,6 +509,11 @@ npm run test:unit # migrations only, no server
 | `tests/forms.test.mjs` | form creation with a slug and default fields, the embeddable `/f/:slug` page; a public submission creates a contact, a deal and a submission row; honeypot writes nothing; missing fields 400; 10/min per IP → 429; inactive form 404; cross-workspace isolation; unique slug |
 | `tests/import-export.test.mjs` | preview reads the header, guesses the mapping and shows ten rows without writing; a 100-row commit; invalid rows skipped with row numbers; empty/headerless CSV rejected; export contains only the caller's rows; viewer refused |
 | `tests/merge.test.mjs` | email and name clusters, a non-duplicate stays out; merge moves deals/activities/tasks/files, fills blanks, keeps primary values, deletes secondaries and clears the cluster; company merge moves contacts; invalid and cross-workspace merges refused; members may only merge records they created |
+| `tests/forecast.test.mjs` | the weighted forecast reconciles with the deal list (value × stage probability), committed is won value in the window, buckets sum to the total; goals carry an actual, retarget instead of duplicating, and are settings-level/tenant-scoped |
+| `tests/audit.test.mjs` | create/update/delete each write a row with actor and target, a member change is logged, actor/action filters, member and viewer refused, tenant isolation |
+| `tests/share-links.test.mjs` | a deal link returns a redacted payload (no email, phone or internal note), the standalone HTML page renders, revoked and expired links 404, company links list names only, bad tokens/foreign records refused, tokens are never listed |
+| `tests/webhooks.test.mjs` | non-https, private, loopback, metadata and credential-bearing URLs refused; a signature verifies as HMAC-SHA256 of the body; retries back off and stop after four attempts; the test ping is delivered; owner/admin and tenant scoping |
+| `tests/ai.test.mjs` | no binding → 503 and `ai.available: false`; with a binding the draft returns text, only the caller's record is in the prompt, bad input/unknown records spend nothing, and the daily cap returns 429 without exceeding 50 |
 | `tests/automation.test.mjs` | template rendering and HTML escaping, `mailto` fallback without a key, settings-only template/sequence CRUD; a cadence runs a task step and an email step, advances, completes, and a re-run of the same cron is a no-op; a reply or a closed deal stops the enrollment; the rotting job flags + notifies once, the filter and reset work; an `@mention` produces a notification visible in the next poll and can be marked read; cross-workspace isolation; an unknown cron string does nothing |
 | `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned, `/members` (active only, emails hidden from members) |
 

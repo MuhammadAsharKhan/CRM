@@ -7,6 +7,7 @@
  */
 import type { FieldErrors } from './errors'
 import { CUSTOM_FIELD_ENTITIES, CUSTOM_FIELD_TYPES, customKeyFor, type CustomFieldEntity, type CustomFieldType } from './custom'
+import { WEBHOOK_EVENTS } from './types'
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; fields: FieldErrors }
 
@@ -445,6 +446,97 @@ export function parseSequence(body: unknown, mode: 'create' | 'update'): Parsed<
     }
   } else if (mode === 'create') {
     fields.steps = 'Add at least one step.'
+  }
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
+}
+
+export type GoalPayload = { period: 'month' | 'quarter'; metric: 'revenue' | 'deals_won'; target: number; userId: string | null }
+
+/** A forecast goal: a period, one metric, a target and an optional owner. */
+export function parseGoal(body: unknown, mode: 'create' | 'update'): Parsed<Partial<GoalPayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<GoalPayload> = {}
+
+  if (raw.period !== undefined || mode === 'create') {
+    if (raw.period === 'month' || raw.period === 'quarter') value.period = raw.period
+    else fields.period = 'Choose a month or a quarter.'
+  }
+
+  if (raw.metric !== undefined || mode === 'create') {
+    if (raw.metric === 'revenue' || raw.metric === 'deals_won') value.metric = raw.metric
+    else fields.metric = 'Choose revenue or deals won.'
+  }
+
+  if (raw.target !== undefined) {
+    const target = Number(raw.target)
+    if (!Number.isFinite(target) || target < 0 || target > 1_000_000_000_000) fields.target = 'Enter a target between 0 and 1 trillion.'
+    else value.target = Math.round(target)
+  } else if (mode === 'create') {
+    fields.target = 'Required.'
+  }
+
+  if (raw.userId !== undefined) {
+    if (raw.userId === null || raw.userId === '') value.userId = null
+    else if (typeof raw.userId !== 'string' || raw.userId.length > 64) fields.userId = 'Invalid teammate.'
+    else value.userId = raw.userId
+  }
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
+}
+
+export type ShareLinkPayload = { entityType: 'deal' | 'company'; entityId: string; ttlDays: number }
+
+/** Creating a share link takes the record and how long the URL stays valid. */
+export function parseShareLink(body: unknown): Parsed<ShareLinkPayload> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+
+  const entityType = raw.entityType
+  if (entityType !== 'deal' && entityType !== 'company') fields.entityType = 'Choose a deal or a company.'
+
+  const entityId = typeof raw.entityId === 'string' ? raw.entityId.trim() : ''
+  if (!entityId || entityId.length > 64) fields.entityId = 'Choose a record.'
+
+  const ttlDays = raw.ttlDays === undefined ? 30 : Number(raw.ttlDays)
+  if (!Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > 365) fields.ttlDays = 'Choose 1 to 365 days.'
+
+  if (Object.keys(fields).length) return { ok: false, fields }
+  return { ok: true, value: { entityType: entityType as 'deal' | 'company', entityId, ttlDays } }
+}
+
+export type WebhookPayload = { url: string; events: (typeof WEBHOOK_EVENTS)[number][]; active: boolean }
+
+/** A webhook: an https URL, one or more known events, and an on/off switch. */
+export function parseWebhook(body: unknown, mode: 'create' | 'update'): Parsed<Partial<WebhookPayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<WebhookPayload> = {}
+
+  if (raw.url !== undefined || mode === 'create') {
+    const url = typeof raw.url === 'string' ? raw.url.trim() : ''
+    if (!url) fields.url = 'Required.'
+    else if (url.length > 2000) fields.url = 'That URL is too long.'
+    else value.url = url
+  }
+
+  if (raw.events !== undefined || mode === 'create') {
+    if (!Array.isArray(raw.events) || raw.events.length === 0) {
+      fields.events = 'Pick at least one event.'
+    } else {
+      const events = [...new Set(raw.events)]
+      const unknown = events.filter((event) => !(WEBHOOK_EVENTS as readonly unknown[]).includes(event))
+      if (unknown.length) fields.events = 'That is not an event this CRM sends.'
+      else value.events = events as WebhookPayload['events']
+    }
+  }
+
+  if (raw.active !== undefined) {
+    if (typeof raw.active !== 'boolean') fields.active = 'Must be true or false.'
+    else value.active = raw.active
+  } else if (mode === 'create') {
+    value.active = true
   }
 
   return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }

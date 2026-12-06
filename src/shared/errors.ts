@@ -27,6 +27,7 @@ export type ErrorCode =
   | 'migration_required'
   | 'idempotency_conflict'
   | 'rate_limited'
+  | 'ai_unavailable'
   | 'internal_error'
 
 /** Field name → message, for form-level feedback. */

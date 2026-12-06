@@ -2,6 +2,17 @@ import type { Identity } from './identity'
 import type { WorkspaceRef } from './tenancy'
 import type { WorkspaceUser } from '../shared/types'
 
+/**
+ * Workers AI, as much of it as this project uses. Declared structurally so the
+ * code type-checks with or without the Workers AI type package installed.
+ */
+export interface AiBinding {
+  run(
+    model: string,
+    input: { messages: { role: 'system' | 'user'; content: string }[]; max_tokens?: number },
+  ): Promise<{ response?: string }>
+}
+
 export interface Env {
   ASSETS: Fetcher
   // Optional so the app can explain what is missing instead of crashing.
@@ -22,6 +33,8 @@ export interface Env {
   RESEND_API_KEY?: string
   /** Verified sender address; providers reject a bare address mismatch. */
   EMAIL_FROM?: string
+  /** Optional Workers AI binding. Missing means AI drafting is unavailable. */
+  AI?: AiBinding
 }
 
 export type Variables = {

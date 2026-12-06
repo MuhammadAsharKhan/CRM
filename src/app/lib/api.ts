@@ -2,12 +2,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type {
   Activity,
+  AiDraft,
+  AuditEvent,
   Company,
   Contact,
   CustomField,
   CustomFieldEntity,
   Deal,
   EmailTemplate,
+  Forecast,
+  ForecastPeriod,
+  Goal,
   LeadForm,
   LeadFormSubmission,
   Me,
@@ -17,8 +22,10 @@ import type {
   Role,
   Sequence,
   SequenceEnrollment,
+  ShareLink,
   StoredFile,
   Task,
+  Webhook,
 } from '../../shared/types'
 import type { Page } from '../../shared/pagination'
 import { firebaseAuth, signOut } from './firebase'
@@ -237,6 +244,42 @@ export const useNotifications = () =>
     refetchInterval: 30_000,
     staleTime: 10_000,
   })
+
+// Forecast, goals and audit ----------------------------------------------------
+
+export const useForecast = (period: ForecastPeriod) =>
+  useQuery({ queryKey: ['forecast', period], queryFn: () => api<Forecast>(`/forecast?period=${period}`), staleTime: 30_000 })
+
+export const useGoals = (period: ForecastPeriod) =>
+  useQuery({ queryKey: ['goals', period], queryFn: () => api<{ items: Goal[] }>(`/goals?period=${period}`) })
+
+export interface AuditQuery {
+  page: number
+  action?: string
+  actorId?: string
+}
+
+export const useAudit = (query: AuditQuery, enabled = true) =>
+  useQuery({
+    queryKey: ['audit', query.page, query.action ?? '', query.actorId ?? ''],
+    queryFn: () =>
+      api<Page<AuditEvent>>(
+        `/audit?page=${query.page}${query.action ? `&action=${encodeURIComponent(query.action)}` : ''}${query.actorId ? `&actorId=${encodeURIComponent(query.actorId)}` : ''}`,
+      ),
+    enabled,
+    placeholderData: (previous) => previous,
+  })
+
+// Sharing, webhooks and AI -----------------------------------------------------
+
+export const useShareLinks = () =>
+  useQuery({ queryKey: ['share-links'], queryFn: () => api<{ items: ShareLink[] }>('/share-links') })
+
+export const useWebhooks = () =>
+  useQuery({ queryKey: ['webhooks'], queryFn: () => api<{ items: Webhook[] }>('/webhooks') })
+
+export const requestAiDraft = (input: { type: 'followup' | 'summary' | 'next_step'; recordType: 'deal' | 'company'; recordId: string }) =>
+  api<AiDraft>('/ai/draft', { method: 'POST', json: input })
 
 // Duplicates ------------------------------------------------------------------
 

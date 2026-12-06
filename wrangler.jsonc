@@ -15,6 +15,8 @@
     { "binding": "DB", "database_name": "crm", "database_id": "00000000-0000-0000-0000-000000000000" }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }],
+  // Optional: AI drafting degrades to a 503 (and a hidden button) without it.
+  "ai": { "binding": "AI" },
   // Caches Google's public signing keys so an ID token is verified without a
   // network round trip on every request.
   "kv_namespaces": [
@@ -24,8 +26,8 @@
     // Replace with your Firebase project id (Firebase console → Project settings).
     "FIREBASE_PROJECT_ID": "your-firebase-project-id"
   },
-  // Automation. `*/15` runs due cadence steps, `0 7` flags rotting deals and
-  // `0 3` clears and re-seeds the public demo workspace.
+  // Automation. `*/15` runs due cadence steps and drains webhook deliveries,
+  // `0 7` flags rotting deals and `0 3` re-seeds the public demo workspace.
   "triggers": { "crons": ["*/15 * * * *", "0 7 * * *", "0 3 * * *"] },
   "observability": { "enabled": true }
 }

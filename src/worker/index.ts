@@ -5,7 +5,10 @@ import { requireDb } from './db'
 import type { AppContext, Env } from './env'
 import { fail } from './http'
 import { healthSnapshot, reportError, requestContext } from './observability'
+import { recordMutations } from './audit'
 import { activities } from './routes/activities'
+import { ai } from './routes/ai'
+import { auditRoutes } from './routes/audit'
 import { companies } from './routes/companies'
 import { contacts } from './routes/contacts'
 import { customFields } from './routes/custom-fields'
@@ -14,9 +17,12 @@ import { deals } from './routes/deals'
 import { demo } from './routes/demo'
 import { emailTemplates } from './routes/email-templates'
 import { notifications } from './routes/notifications'
+import { publicShare, shareLinks, sharePage } from './routes/share-links'
 import { sequences } from './routes/sequences'
+import { webhooks } from './routes/webhooks'
 import { duplicates } from './routes/duplicates'
 import { files } from './routes/files'
+import { forecast, goals } from './routes/forecast'
 import { leadFormPage, leadForms, publicForms } from './routes/forms'
 import { acceptInvitation, invitations, publicInvitations } from './routes/invitations'
 import { members } from './routes/members'
@@ -58,11 +64,21 @@ app.route('/api/demo', demo)
 app.route('/api/public/forms', publicForms)
 app.get('/f/:slug', leadFormPage)
 
+// Public: a shared record. The token is random and only its hash is stored, so
+// the URL is the credential; no session and no workspace id are consulted.
+app.use('/api/public/share/*', requireDb)
+app.route('/api/public/share', publicShare)
+app.use('/s/*', requireDb)
+app.get('/s/:token', sharePage)
+
 const api = new Hono<AppContext>()
 // Schema → identity (verified Firebase token) → workspace → permission.
 // Everything below runs inside a resolved workspace with a role the matrix has
 // already checked; no route reads a workspace or user id from the client.
 api.use('*', requireDb, requireAuth, requirePermission, rateLimit)
+// After the guard: one audit row (and any webhook deliveries) per successful
+// mutation, written in one place so no route can forget to log.
+api.use('*', recordMutations)
 api.route('/', workspace)
 api.route('/contacts', contacts)
 api.route('/companies', companies)
@@ -78,6 +94,12 @@ api.route('/lead-forms', leadForms)
 api.route('/email-templates', emailTemplates)
 api.route('/sequences', sequences)
 api.route('/notifications', notifications)
+api.route('/forecast', forecast)
+api.route('/goals', goals)
+api.route('/audit', auditRoutes)
+api.route('/share-links', shareLinks)
+api.route('/webhooks', webhooks)
+api.route('/ai', ai)
 // Import/export and duplicate detection both live at the API root: their paths
 // already carry the entity (/import/contacts, /export/deals.csv, /merge).
 api.route('/', data)

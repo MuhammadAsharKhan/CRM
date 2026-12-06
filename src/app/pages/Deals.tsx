@@ -18,6 +18,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
 import { EnrollButton, EnrollmentStatus, UseTemplateButton } from '../components/Automation'
+import { AiDraftButton, ShareButton } from '../components/Differentiators'
 import { CustomFieldValues } from '../components/CustomFields'
 import { ExportButton, ImportDialog } from '../components/ImportExport'
 import { DealForm } from '../components/forms'
@@ -632,6 +633,13 @@ function DealDrawer({ id, stages, onClose }: { id: string | null; stages: Pipeli
             <div className="flex flex-wrap items-center gap-2">
               <UseTemplateButton contactId={deal.contactId ?? undefined} dealId={deal.id} />
               <EnrollButton contactId={deal.contactId ?? undefined} dealId={deal.id} />
+              <AiDraftButton
+                type={deal.rotting ? 'next_step' : 'followup'}
+                recordType="deal"
+                recordId={deal.id}
+                label={deal.rotting ? 'Suggest next step' : 'Draft follow-up'}
+              />
+              <ShareButton entityType="deal" entityId={deal.id} entityLabel={deal.title} />
             </div>
 
             {(deal.nextStep || deal.nextStepAt) && (

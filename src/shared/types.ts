@@ -267,6 +267,111 @@ export interface WorkspaceUser {
 /** Workspace role, resolved server-side from the membership table. */
 export type Role = 'owner' | 'admin' | 'member' | 'viewer'
 
+export type ForecastPeriod = 'month' | 'quarter'
+
+/** One row of the forecast: a pipeline or an owner. */
+export interface ForecastBucket {
+  id: string
+  name: string
+  weighted: number
+  bestCase: number
+  committed: number
+  openCount: number
+  wonCount: number
+}
+
+/**
+ * Weighted = value × stage probability for open deals expected in the period.
+ * Best case is those deals at full value; committed is what was already won.
+ */
+export interface Forecast {
+  period: ForecastPeriod
+  /** Inclusive date-only start, e.g. 2026-12-01. */
+  start: string
+  /** Exclusive date-only end. */
+  end: string
+  weighted: number
+  bestCase: number
+  committed: number
+  openCount: number
+  wonCount: number
+  byPipeline: ForecastBucket[]
+  byOwner: ForecastBucket[]
+}
+
+export type GoalMetric = 'revenue' | 'deals_won'
+
+export interface Goal {
+  id: string
+  period: ForecastPeriod
+  metric: GoalMetric
+  target: number
+  userId: string | null
+  userName: string | null
+  /** Computed from won deals in the period, workspace-wide or for that owner. */
+  actual: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AuditEvent {
+  id: string
+  actorId: string | null
+  actorName: string | null
+  action: string
+  targetType: string | null
+  targetId: string | null
+  metadata: Record<string, unknown>
+  createdAt: number
+}
+
+export type ShareEntityType = 'deal' | 'company'
+
+export interface ShareLink {
+  id: string
+  entityType: ShareEntityType
+  entityId: string
+  entityLabel: string | null
+  expiresAt: number
+  revokedAt: number | null
+  createdAt: number
+  createdBy: string | null
+  /** Only on the create response: the database keeps just the hash. */
+  token?: string
+}
+
+export const WEBHOOK_EVENTS = [
+  'deal.created',
+  'deal.updated',
+  'deal.deleted',
+  'contact.created',
+  'contact.updated',
+  'contact.deleted',
+  'company.created',
+  'company.updated',
+  'company.deleted',
+] as const
+
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
+
+export interface Webhook {
+  id: string
+  url: string
+  events: WebhookEvent[]
+  active: boolean
+  createdAt: number
+  /** Returned once, when the webhook is created. */
+  secret?: string
+}
+
+export type AiDraftType = 'followup' | 'summary' | 'next_step'
+
+export interface AiDraft {
+  text: string
+  /** Calls left for this workspace today. */
+  remaining: number
+}
+
 export interface Me {
   user: { sub: string; name?: string; email?: string; picture?: string }
   workspace: {
@@ -283,6 +388,8 @@ export interface Me {
     demoMode: boolean
   }
   capabilities: { database: boolean; files: boolean }
+  /** Workers AI is optional; the UI hides its buttons when it is missing. */
+  ai: { available: boolean }
 }
 
 export interface Overview {

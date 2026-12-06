@@ -34,6 +34,7 @@ workspace.get('/me', async (c) => {
       demoMode: ws.demoMode,
     },
     capabilities: { database: true, files: Boolean(c.env.FILES) },
+    ai: { available: Boolean(c.env.AI) },
   }
   return privateJson(c, body)
 })

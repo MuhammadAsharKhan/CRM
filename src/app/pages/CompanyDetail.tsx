@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 
 import { AssigneePicker, Attribution } from '../components/assignee'
 import { CustomFieldValues } from '../components/CustomFields'
+import { AiDraftButton, ShareButton } from '../components/Differentiators'
 import { DuplicateHint } from '../components/Duplicates'
 import { CompanyForm, ContactForm, DealForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline } from '../components/records'
@@ -88,6 +89,8 @@ export function CompanyDetail() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <AiDraftButton type="summary" recordType="company" recordId={company.id} label="Summarize account" />
+          <ShareButton entityType="company" entityId={company.id} entityLabel={company.name} />
           <Button onClick={() => setEditing(true)}>
             <Pencil />
             Edit

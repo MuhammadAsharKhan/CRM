@@ -8,7 +8,7 @@ import type { AppContext } from './env'
  * are applied by `npm run migrate`; nothing is created at request time.
  * tests/schema-version.test.mjs asserts this equals the highest migration file.
  */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export class MigrationRequiredError extends Error {
   constructor() {
@@ -225,6 +225,70 @@ export function mapNotification(r: Row) {
     body: (r.body as string | null) ?? null,
     link: (r.link as string | null) ?? null,
     readAt: r.read_at === null || r.read_at === undefined ? null : Number(r.read_at),
+    createdAt: Number(r.created_at),
+  }
+}
+
+export function mapGoal(r: Row) {
+  return {
+    id: r.id as string,
+    period: r.period as 'month' | 'quarter',
+    metric: r.metric as 'revenue' | 'deals_won',
+    target: Number(r.target ?? 0),
+    userId: (r.user_id as string | null) ?? null,
+    userName: (r.user_name as string | null) ?? null,
+    actual: Number(r.actual ?? 0),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  }
+}
+
+export function mapAuditEvent(r: Row) {
+  let metadata: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse((r.metadata as string) || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>
+  } catch {
+    /* a hand-edited row must not break the log */
+  }
+  return {
+    id: r.id as string,
+    actorId: (r.actor_id as string | null) ?? null,
+    actorName: (r.actor_name as string | null) ?? null,
+    action: r.action as string,
+    targetType: (r.target_type as string | null) ?? null,
+    targetId: (r.target_id as string | null) ?? null,
+    metadata,
+    createdAt: Number(r.created_at),
+  }
+}
+
+export function mapShareLink(r: Row) {
+  return {
+    id: r.id as string,
+    entityType: r.entity_type as 'deal' | 'company',
+    entityId: r.entity_id as string,
+    entityLabel: (r.entity_label as string | null) ?? null,
+    expiresAt: Number(r.expires_at),
+    revokedAt: r.revoked_at === null || r.revoked_at === undefined ? null : Number(r.revoked_at),
+    createdAt: Number(r.created_at),
+    createdBy: (r.created_by as string | null) ?? null,
+  }
+}
+
+export function mapWebhook(r: Row) {
+  let events: string[] = []
+  try {
+    const parsed: unknown = JSON.parse((r.events as string) || '[]')
+    if (Array.isArray(parsed)) events = parsed.filter((event): event is string => typeof event === 'string')
+  } catch {
+    /* an unreadable list means no events, not a crash */
+  }
+  return {
+    id: r.id as string,
+    url: r.url as string,
+    events: events as import('../shared/types').WebhookEvent[],
+    active: Number(r.active ?? 0) === 1,
     createdAt: Number(r.created_at),
   }
 }

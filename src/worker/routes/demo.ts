@@ -8,6 +8,7 @@ import type { WorkspaceRef } from '../tenancy'
 import { companies } from './companies'
 import { contacts } from './contacts'
 import { deals } from './deals'
+import { forecast, goals } from './forecast'
 import { members } from './members'
 import { tasks } from './tasks'
 import { workspace } from './workspace'
@@ -140,3 +141,6 @@ demo.route('/companies', companies)
 demo.route('/deals', deals)
 demo.route('/tasks', tasks)
 demo.route('/members', members)
+// Read-only forecast and goals: the dashboard widgets work in the demo too.
+demo.route('/forecast', forecast)
+demo.route('/goals', goals)

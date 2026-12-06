@@ -287,6 +287,10 @@ export async function clearWorkspace(db: D1Database, workspaceId: string) {
       'sequence_steps',
       'sequences',
       'email_templates',
+      'share_links',
+      'goals',
+      'webhooks',
+      'ai_usage',
     ].map((table) => db.prepare(`DELETE FROM ${table} WHERE workspace_id = ?`).bind(workspaceId)),
   )
   await db.prepare(`UPDATE workspaces SET seeded_at = NULL WHERE id = ?`).bind(workspaceId).run()
