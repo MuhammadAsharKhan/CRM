@@ -105,13 +105,27 @@ activities.post('/', async (c) => {
     // An inbound email is a reply: every live cadence for that contact stops.
     if (direction === 'in' && contactId) await stopEnrollments(db, workspaceId, { contactId }, 'The contact replied')
 
-    const mentioned = await notifyMentions(db, {
-      workspaceId,
-      actorId: userId,
-      actorName: (await memberName(db, workspaceId, userId)) || 'A teammate',
-      body,
-      link: contactId ? `/contacts/${contactId}` : dealId ? `/deals?deal=${dealId}` : null,
-    })
+    // The activity is already saved; a failed notification must not undo that.
+    let mentioned = 0
+    try {
+      mentioned = await notifyMentions(db, {
+        workspaceId,
+        actorId: userId,
+        actorName: (await memberName(db, workspaceId, userId)) || 'A teammate',
+        body,
+        link: contactId ? `/contacts/${contactId}` : dealId ? `/deals?deal=${dealId}` : null,
+      })
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          level: 'warn',
+          event: 'bookkeeping_failed',
+          requestId: c.get('requestId'),
+          path: c.req.path,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      )
+    }
 
     const row = await db.prepare(`${ACTIVITY_SELECT} WHERE a.workspace_id = ? AND a.id = ?`).bind(workspaceId, activityId).first()
     return { status: 201, body: { activity: mapActivity(row as Record<string, unknown>), mentioned } }

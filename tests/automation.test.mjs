@@ -228,6 +228,26 @@ describe('automation', async () => {
     assert.equal(outsider.body.mentioned, 0)
   })
 
+  test('a failed notification write never fails the saved activity', async () => {
+    // The activity is written before mentions are fanned out; a broken
+    // notifications table must not turn that save into a 500.
+    h.db.sqlite.exec(`CREATE TRIGGER notifications_offline BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT, 'notifications offline'); END`)
+    let posted
+    try {
+      posted = await h.request('/activities', {
+        method: 'POST',
+        json: { kind: 'note', body: 'Hey @[Mia Member](user-mention), heads up', contactId: contact.id },
+      })
+    } finally {
+      h.db.sqlite.exec('DROP TRIGGER notifications_offline')
+    }
+    assert.equal(posted.status, 201, 'the activity survives a broken notification write')
+    assert.equal(posted.body.mentioned, 0, 'and reports no mentions, since none were delivered')
+
+    const timeline = await h.request(`/activities?contactId=${contact.id}`)
+    assert.ok(timeline.body.items.some((item) => item.id === posted.body.activity.id), 'the activity is still there')
+  })
+
   test('the other workspace sees none of this', async () => {
     h.actAs(other)
     assert.deepEqual((await h.request('/email-templates')).body.items, [])
