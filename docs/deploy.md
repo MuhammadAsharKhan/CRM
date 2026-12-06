@@ -9,7 +9,7 @@ real output. Replace ids only if you are deploying to a different account.
 | Worker URL | **https://crm.ashar-crm.workers.dev** |
 | D1 database `crm` | `e7bc7508-451c-4215-b4f0-224c5809ecbd` |
 | KV `PUBLIC_JWK_CACHE_KV` | `2f79901dc875464ab91ec26f0188281c` |
-| R2 `crm-files` | **not created** — R2 is disabled on this account (see the end) |
+| R2 `crm-files` | created 2026-12-06T18:11:45Z (`FILES` binding, see step 3) |
 | Firebase project | `hackathon-92d97` (existing project; Auth already initialised) |
 | Firebase web app | `1:757171088073:web:99a1a4d19c3dc136343b18` |
 
@@ -97,20 +97,24 @@ npx wrangler d1 execute crm --remote --command "SELECT 1"   # smoke-check the bi
 Per-webhook signing secrets are generated per row when a webhook is created and
 stored in D1; there is no global webhook key to set.
 
-R2 is **not** bound on this deployment: `wrangler r2 bucket create crm-files`
-fails until R2 is enabled on the account.
+R2 was disabled on the account at first (`code: 10042`), so the binding was
+added once R2 was enabled in the dashboard:
 
 ```console
 $ npx wrangler r2 bucket create crm-files
-X [ERROR] A request to the Cloudflare API (/accounts/1a88396fe00705e013f6c95d664b3739/r2/buckets) failed.
-  Please enable R2 through the Cloudflare Dashboard. [code: 10042]
+Creating bucket 'crm-files'...
+
+$ npx wrangler r2 bucket list
+name:           crm-files
+creation_date:  2026-12-06T18:11:45.288Z
 ```
 
-The Worker treats `FILES` as optional: every route works, uploads answer
-`503 storage_missing` and `/api/health` reports `storage: missing`. To finish
-it later, enable R2, create the bucket, add
-`"r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }]` to
-`wrangler.jsonc` and redeploy.
+`wrangler.jsonc` declares it as
+`"r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }]`, and
+Miniflare simulates the same binding for `npm run dev` and the test suite. The
+Worker still treats `FILES` as optional: without the binding every route works,
+uploads answer `503 storage_missing` and `/api/health` reports
+`storage: missing`.
 
 ## 4. Back up, migrate, verify, build, deploy
 
@@ -190,10 +194,10 @@ status=200 type=text/html
 <title>Folio — customer relationships, in one place</title>
 
 $ curl -s -w "\nstatus=%{http_code}\n" https://crm.ashar-crm.workers.dev/api/health
-{"ok":false,"status":"setup_required","appVersion":"0.1.0",
+{"ok":true,"status":"ok","appVersion":"0.1.0",
  "instanceId":"crm.ashar-crm.workers.dev","schemaVersion":14,"appliedSchemaVersion":14,
- "checkedAt":"2026-12-06T17:19:47.381Z",
- "checks":{"database":{"status":"ok"},"storage":{"status":"missing"},"assets":{"status":"ok"}}}
+ "checkedAt":"2026-12-06T18:13:21.216Z",
+ "checks":{"database":{"status":"ok"},"storage":{"status":"ok"},"assets":{"status":"ok"}}}
 status=200
 
 $ curl -s -w "\nstatus=%{http_code}\n" https://crm.ashar-crm.workers.dev/api/me
@@ -211,8 +215,9 @@ $ curl -s -w "\nstatus=%{http_code}\n" -X POST https://crm.ashar-crm.workers.dev
 status=200
 ```
 
-`status: "setup_required"` is expected while R2 is missing; `schemaVersion`
-and `appliedSchemaVersion` both read `14`.
+Before the bucket existed the same response read `"ok":false`,
+`"status":"setup_required"` and `storage: missing`; `schemaVersion` and
+`appliedSchemaVersion` read `14` either way.
 
 A real signed-in round trip was also exercised against production with a
 Firebase ID token (a disposable email/password account created through the

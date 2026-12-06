@@ -10,7 +10,7 @@ import pkg from './package.json'
 // developer's `npm run dev` cannot lock or pollute the database under test.
 const persistState = process.env.CRM_PERSIST_STATE ? { path: resolve(process.env.CRM_PERSIST_STATE) } : undefined
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(() => ({
   // Workers AI has no local simulator, and the plugin would otherwise try to open
   // a remote proxy session (needing a Cloudflare token) just for local dev. With
   // remote bindings off the AI binding is simply absent locally, which is the
@@ -18,17 +18,10 @@ export default defineConfig(({ command }) => ({
   plugins: [
     react(),
     tailwindcss(),
+    // D1 and R2 are simulated locally from the bindings in `wrangler.jsonc`.
     cloudflare({
       remoteBindings: false,
       ...(persistState ? { persistState } : {}),
-      // Miniflare simulates R2 from the binding declaration, and the upload
-      // suite runs against this dev server. Only the dev server gets the
-      // binding: `wrangler.jsonc` omits it until R2 is enabled on the account,
-      // where uploads honestly answer 503 storage_missing instead of a binding
-      // that points at a bucket which does not exist.
-      ...(command === 'serve'
-        ? { config: () => ({ r2_buckets: [{ binding: 'FILES', bucket_name: 'crm-files' }] }) }
-        : {}),
     }),
   ],
   // Baked into the Worker, so `/api/health` and every log line carry it.

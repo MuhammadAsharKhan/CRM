@@ -8,10 +8,8 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": true
   },
-  // Created once: `wrangler d1 create crm`, `wrangler kv namespace create PUBLIC_JWK_CACHE_KV`.
-  // R2 is optional: with no FILES binding, uploads answer 503 storage_missing and
-  // every other feature works. Add `"r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }]`
-  // after enabling R2 on the account.
+  // Created once: `wrangler d1 create crm`, `wrangler r2 bucket create crm-files`,
+  // `wrangler kv namespace create PUBLIC_JWK_CACHE_KV`.
   "d1_databases": [
     { "binding": "DB", "database_name": "crm", "database_id": "e7bc7508-451c-4215-b4f0-224c5809ecbd" }
   ],
@@ -22,6 +20,9 @@
   "kv_namespaces": [
     { "binding": "PUBLIC_JWK_CACHE_KV", "id": "2f79901dc875464ab91ec26f0188281c" }
   ],
+  // File storage. Without the binding uploads answer 503 storage_missing and
+  // every other feature keeps working, so a deployment can run without R2.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }],
   "vars": {
     // The Firebase project every ID token must belong to (`npx firebase projects:list`).
     "FIREBASE_PROJECT_ID": "hackathon-92d97"
