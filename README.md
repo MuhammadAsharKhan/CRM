@@ -51,6 +51,8 @@ explains it as "Free plan limit reached — remove unused records or wait until
 reset." Daily meters reset at 00:00 UTC; `GET /api/usage` and Settings → Usage
 show them.
 
+Counters are kept for seven days; the nightly cron deletes older rows in bounded batches.
+
 The deployment also watches its own platform budget. Once a day's traffic passes
 90k requests, 90k D1 writes or the AI-Call estimate for 9.5k Neurons, expensive
 work (AI drafts, imports, email sending) answers `503 service_busy` with a

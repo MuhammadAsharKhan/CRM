@@ -298,6 +298,27 @@ export const enforceRecordCapacity: MiddlewareHandler<AppContext> = async (c, ne
   await next()
 }
 
+/** Days of daily counters the product keeps; older rows carry no decision. */
+export const USAGE_RETENTION_DAYS = 7
+/** Rows deleted per nightly run: one statement, so a big backlog drains over days. */
+const PRUNE_BATCH = 5_000
+
+/**
+ * Drops counters older than the retention window. The kill switch and the meters
+ * only ever read today, so the rest is history nobody asks for; the batch bound
+ * keeps the nightly job inside the D1 write budget even after a long backlog.
+ */
+export async function pruneUsageCounters(env: { DB?: D1Database }, at = Date.now()): Promise<number> {
+  if (!env.DB) return 0
+  const cutoff = utcDay(at - USAGE_RETENTION_DAYS * DAY_MS)
+  const result = await env.DB.prepare(
+    `DELETE FROM usage_counters WHERE rowid IN (SELECT rowid FROM usage_counters WHERE period < ? LIMIT ?)`,
+  )
+    .bind(cutoff, PRUNE_BATCH)
+    .run()
+  return Number(result.meta.changes ?? 0)
+}
+
 /** Bytes → "512 MB", for messages. */
 export function formatBytes(bytes: number): string {
   if (bytes >= GB) return `${(bytes / GB).toFixed(bytes % GB === 0 ? 0 : 1)} GB`

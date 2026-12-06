@@ -162,6 +162,26 @@ describe('free-plan limits', async () => {
     assert.ok(usage.resetsAt > Date.now(), 'the reset is in the future')
   })
 
+  test('the nightly cron prunes counters past the retention window', async () => {
+    const day = (offset) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10)
+    const insert = h.db.sqlite.prepare(`INSERT INTO usage_counters (workspace_id, period, metric, count) VALUES (?, ?, 'requests', 1)`)
+    insert.run(workspaceId, day(30))
+    insert.run(workspaceId, day(8))
+    insert.run(workspaceId, day(6))
+
+    await h.cron('0 3 * * *')
+
+    const periods = h.db.sqlite
+      .prepare(`SELECT period FROM usage_counters WHERE workspace_id = ? AND period IN (?, ?, ?) ORDER BY period`)
+      .all(workspaceId, day(30), day(8), day(6))
+      .map((row) => row.period)
+    assert.deepEqual(periods, [day(6)], 'seven days are kept, older days are pruned')
+    assert.ok(
+      h.one(`SELECT COUNT(*) AS n FROM usage_counters WHERE workspace_id = ? AND period = ?`, workspaceId, today).n > 0,
+      'today\'s counters survive',
+    )
+  })
+
   test('a second workspace has its own counters', async () => {
     const other = userFixture()
     h.actAs(other)

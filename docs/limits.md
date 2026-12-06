@@ -77,6 +77,8 @@ Refusals are `402 plan_limit` (capacity) or `429 plan_limit` (daily) with
 90k writes, 9.5k Neurons estimated at 50 Neurons per AI call) answers
 `503 service_busy` for expensive work only.
 
+Counters older than 7 days (`USAGE_RETENTION_DAYS`) are pruned by the nightly 03:00 cron in one bounded batch (`pruneUsageCounters`, 5,000 rows per run), so the table cannot grow without limit.
+
 Counters: `requests` and `writes` are added after each successful mutation;
 reads are sampled one in twenty (and the sample counts as twenty requests);
 `r2_bytes` follows uploads; `ai_calls` and `emails` are the daily allowances, so

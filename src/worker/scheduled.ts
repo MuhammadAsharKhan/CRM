@@ -7,7 +7,7 @@ import type { Env } from './env'
 import { resetDemoWorkspace } from './routes/demo'
 import { renderEmail } from '../shared/email'
 import { CLOSED_STAGES, stepsFor, type StepRow } from './sequences'
-import { claimDaily, FREE_LIMITS, platformStatus, refundDaily } from './limits'
+import { claimDaily, FREE_LIMITS, platformStatus, pruneUsageCounters, refundDaily } from './limits'
 import { processWebhookDeliveries } from './webhooks'
 
 export const CRON_SEQUENCES = '*/15 * * * *'
@@ -273,6 +273,9 @@ export async function runScheduled(cron: string, env: Env): Promise<void> {
       return
     case CRON_DEMO:
       await runDemoReset(env)
+      // Nightly housekeeping: usage counters older than the retention window go,
+      // in one bounded batch so the job never runs long.
+      log('usage-prune', { pruned: await pruneUsageCounters(env) })
       return
     default:
       log('unknown-cron', { cron })
