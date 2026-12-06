@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import { AuditLogSettings, GoalsSettings, ShareLinksSettings, WebhooksSettings } from '../components/Differentiators'
+import { UsageSettings } from '../components/Usage'
 import { CustomFieldsSettings, EmailTemplatesSettings, LeadFormsSettings, PipelinesSettings, SequencesSettings } from '../components/SettingsSections'
 import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Field, Input, PageHeader, Skeleton, useToast } from '../components/ui'
 import { api, useApiMutation, useMe } from '../lib/api'
@@ -106,6 +107,8 @@ export function Settings() {
           ))}
         </ul>
       </section>
+
+      <UsageSettings />
 
       <CustomFieldsSettings />
       <PipelinesSettings />

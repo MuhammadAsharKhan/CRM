@@ -27,6 +27,8 @@ export type ErrorCode =
   | 'migration_required'
   | 'idempotency_conflict'
   | 'rate_limited'
+  | 'plan_limit'
+  | 'service_busy'
   | 'ai_unavailable'
   | 'internal_error'
 

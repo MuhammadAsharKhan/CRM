@@ -5,6 +5,7 @@ import { id, mapEmailTemplate, now } from '../db'
 import { mailtoDraft, emailProvider, memberName, mergeContextFor, sendEmail } from '../email'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
+import { claimDaily, FREE_LIMITS, platformStatus, planLimit, refundDaily, serviceBusy } from '../limits'
 import { forbidUnless } from '../permissions'
 import { renderEmail } from '../../shared/email'
 import { parseEmailTemplate } from '../../shared/schemas'
@@ -129,7 +130,24 @@ emailTemplates.post('/:id/send', async (c) => {
     return privateJson(c, { sent: false, reason: 'No email provider is configured.', subject: rendered.subject, text: rendered.text, mailto })
   }
 
+  // A real send is expensive: the platform kill switch comes first, then the
+  // workspace's daily SMTP allowance. A mailto draft costs nothing and is never
+  // blocked by either.
+  const platform = await platformStatus(db)
+  if (platform.degraded) return serviceBusy(c, platform)
+  if (!(await claimDaily(db, workspaceId, 'emails', FREE_LIMITS.emailsPerDay))) {
+    return planLimit(c, {
+      metric: 'emails',
+      limit: FREE_LIMITS.emailsPerDay,
+      used: FREE_LIMITS.emailsPerDay,
+      status: 429,
+      message: `This workspace has sent its ${FREE_LIMITS.emailsPerDay} free-plan emails for today. Send a draft from your own mail app, or wait until 00:00 UTC.`,
+    })
+  }
+
   const result = await sendEmail(c.env, { to: contact.email, subject: rendered.subject, text: rendered.text, html: rendered.html })
+  // The allowance is for delivered mail; a provider failure gives the unit back.
+  if (!result.sent) await refundDaily(db, workspaceId, 'emails')
   if (result.sent) {
     await db
       .prepare(

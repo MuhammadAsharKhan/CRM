@@ -7,6 +7,7 @@ import type { Env } from './env'
 import { resetDemoWorkspace } from './routes/demo'
 import { renderEmail } from '../shared/email'
 import { CLOSED_STAGES, stepsFor, type StepRow } from './sequences'
+import { claimDaily, FREE_LIMITS, platformStatus, refundDaily } from './limits'
 import { processWebhookDeliveries } from './webhooks'
 
 export const CRON_SEQUENCES = '*/15 * * * *'
@@ -57,6 +58,8 @@ export async function runSequences(env: Env, at = Date.now()): Promise<{ process
   }
 
   const stepCache = new Map<string, StepRow[]>()
+  // One read for the whole run: every step shares the deployment's decision.
+  const paused = (await platformStatus(db, at)).degraded
   let processed = 0
   let completed = 0
 
@@ -104,7 +107,7 @@ export async function runSequences(env: Env, at = Date.now()): Promise<{ process
 
     processed++
     if (!next) completed++
-    await executeStep(db, env, enrollment, step, at)
+    await executeStep(db, env, enrollment, step, at, paused)
   }
 
   log('sequences', { processed, completed })
@@ -118,6 +121,7 @@ async function executeStep(
   enrollment: DueEnrollment,
   step: StepRow,
   at: number,
+  paused: boolean,
 ): Promise<void> {
   const contact = await db
     .prepare(`SELECT first_name, last_name, email FROM contacts WHERE workspace_id = ? AND id = ?`)
@@ -156,8 +160,16 @@ async function executeStep(
   const rendered = renderEmail(template, context)
   let outcome = 'drafted'
   if (contact.email && emailProvider(env)) {
-    const result = await sendEmail(env, { to: contact.email, subject: rendered.subject, html: rendered.html, text: rendered.text })
-    outcome = result.sent ? `sent via ${result.provider}` : `draft kept: ${result.reason}`
+    if (paused) {
+      // The deployment is near a platform cap: keep the draft, send nothing.
+      outcome = 'draft kept: the service paused sending for today'
+    } else if (!(await claimDaily(db, enrollment.workspace_id, 'emails', FREE_LIMITS.emailsPerDay, at))) {
+      outcome = 'draft kept: the workspace used its 100 emails for today'
+    } else {
+      const result = await sendEmail(env, { to: contact.email, subject: rendered.subject, html: rendered.html, text: rendered.text })
+      if (!result.sent) await refundDaily(db, enrollment.workspace_id, 'emails', at)
+      outcome = result.sent ? `sent via ${result.provider}` : `draft kept: ${result.reason}`
+    }
   } else if (!contact.email) {
     outcome = 'draft kept: the contact has no email address'
   }

@@ -29,7 +29,9 @@ import { members } from './routes/members'
 import { pipelines } from './routes/pipelines'
 import { tasks } from './routes/tasks'
 import { telemetry } from './routes/telemetry'
+import { usage } from './routes/usage'
 import { workspace } from './routes/workspace'
+import { enforceRecordCapacity, trackUsage } from './limits'
 import { requirePermission } from './permissions'
 import { runScheduled } from './scheduled'
 import { rateLimit, securityHeaders } from './security'
@@ -78,8 +80,12 @@ const api = new Hono<AppContext>()
 api.use('*', requireDb, requireAuth, requirePermission, rateLimit)
 // After the guard: one audit row (and any webhook deliveries) per successful
 // mutation, written in one place so no route can forget to log.
+api.use('*', enforceRecordCapacity)
 api.use('*', recordMutations)
+// Counts the request and its write after the handler succeeded (reads sampled).
+api.use('*', trackUsage)
 api.route('/', workspace)
+api.route('/usage', usage)
 api.route('/contacts', contacts)
 api.route('/companies', companies)
 api.route('/deals', deals)

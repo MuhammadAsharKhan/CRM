@@ -88,7 +88,9 @@ describe('ai drafting', async () => {
 
     const response = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
     assert.equal(response.status, 429)
-    assert.equal(response.body.error, 'rate_limited')
+    assert.equal(response.body.error, 'plan_limit')
+    assert.equal(response.body.limit, 50)
+    assert.equal(typeof response.body.resetsAt, 'number')
     assert.equal(h.one('SELECT count FROM ai_usage WHERE workspace_id = ? AND day = ?', workspaceId, day).count, 50, 'the cap is not exceeded')
   })
 })

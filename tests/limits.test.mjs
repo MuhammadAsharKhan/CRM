@@ -1,0 +1,174 @@
+// Free-plan limits are enforced by the server, not the UI: the cap responses,
+// the counters behind them and the deployment-wide kill switch all live here.
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+
+import { createHarness } from './support/worker.mjs'
+import { userFixture } from './support.mjs'
+
+const today = new Date().toISOString().slice(0, 10)
+
+describe('free-plan limits', async () => {
+  const h = await createHarness()
+  const owner = h.caller()
+  const workspaceId = (await h.me()).workspace.id
+
+  function recordCount() {
+    return h.one(
+      `SELECT (SELECT COUNT(*) FROM contacts WHERE workspace_id = ?)
+            + (SELECT COUNT(*) FROM companies WHERE workspace_id = ?)
+            + (SELECT COUNT(*) FROM deals WHERE workspace_id = ?) AS n`,
+      workspaceId,
+      workspaceId,
+      workspaceId,
+    ).n
+  }
+
+  test('the 10,001st record is refused with plan_limit', async () => {
+    const pipeline = h.one(`SELECT id FROM pipelines WHERE workspace_id = ? ORDER BY is_default DESC LIMIT 1`, workspaceId)
+    const missing = 10_000 - recordCount()
+    assert.ok(missing > 0, 'the fixture workspace starts below the cap')
+    h.db.sqlite.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${missing})
+       INSERT INTO deals (id, workspace_id, pipeline_id, title, value, stage, position, created_at, updated_at)
+       SELECT 'bulk-' || i, '${workspaceId}', '${pipeline.id}', 'Bulk deal ' || i, 0, 'lead', 0, 1, 1 FROM n`,
+    )
+    assert.equal(recordCount(), 10_000)
+
+    const refused = await h.request('/contacts', { method: 'POST', json: { firstName: 'Over', lastName: 'Cap' } })
+    assert.equal(refused.status, 402)
+    assert.equal(refused.body.error, 'plan_limit')
+    assert.equal(refused.body.metric, 'records')
+    assert.equal(refused.body.limit, 10_000)
+    assert.equal(refused.body.used, 10_000)
+    assert.equal(typeof refused.body.resetsAt, 'number')
+
+    // Nothing was written, and deletes frees a slot again.
+    assert.equal(recordCount(), 10_000)
+    h.db.sqlite.prepare(`DELETE FROM deals WHERE id LIKE 'bulk-%' AND workspace_id = ?`).run(workspaceId)
+    const saved = await h.request('/contacts', { method: 'POST', json: { firstName: 'Under', lastName: 'Cap' } })
+    assert.equal(saved.status, 201)
+  })
+
+  test('the 6th member is refused, and the invitation stays pending', async () => {
+    // The workspace starts with its owner; fill the other four seats.
+    for (let index = 0; index < 4; index++) {
+      const sub = `seat-${index}`
+      const t = Date.now()
+      h.db.sqlite
+        .prepare(`INSERT INTO users (id, email, name, picture, status, created_at, updated_at) VALUES (?, ?, ?, NULL, 'active', ?, ?)`)
+        .run(sub, `${sub}@example.test`, `Seat ${index}`, t, t)
+      h.db.sqlite
+        .prepare(`INSERT INTO memberships (workspace_id, user_id, role, status, created_at, updated_at) VALUES (?, ?, 'member', 'active', ?, ?)`)
+        .run(workspaceId, sub, t, t)
+    }
+    const members = h.one(`SELECT COUNT(*) AS n FROM memberships WHERE workspace_id = ? AND status = 'active'`, workspaceId).n
+    assert.equal(members, 5)
+
+    const invited = await h.request('/invitations', { method: 'POST', json: { email: 'sixth@example.test', role: 'member' } })
+    assert.equal(invited.status, 201)
+
+    h.actAs(userFixture({ uid: 'user-sixth', email: 'sixth@example.test', name: 'Sixth Member' }))
+    const refused = await h.request(`/invitations/${invited.body.token}/accept`, { method: 'POST' })
+    assert.equal(refused.status, 402)
+    assert.equal(refused.body.error, 'plan_limit')
+    assert.equal(refused.body.metric, 'members')
+    assert.equal(refused.body.limit, 5)
+    assert.equal(refused.body.used, 5)
+
+    const invitation = h.one(`SELECT status FROM invitations WHERE email = 'sixth@example.test'`)
+    assert.equal(invitation.status, 'pending', 'a refused accept can be retried once a seat frees up')
+    assert.equal(h.one(`SELECT COUNT(*) AS n FROM memberships WHERE workspace_id = ? AND user_id = 'user-sixth'`, workspaceId).n, 0)
+    h.actAs(owner)
+  })
+
+  test('the 6th webhook is refused', async () => {
+    for (let index = 0; index < 5; index++) {
+      const created = await h.request('/webhooks', { method: 'POST', json: { url: `https://hooks.example.test/${index}`, events: ['deal.created'] } })
+      assert.equal(created.status, 201, `webhook ${index + 1} is allowed`)
+    }
+    const refused = await h.request('/webhooks', { method: 'POST', json: { url: 'https://hooks.example.test/6', events: ['deal.created'] } })
+    assert.equal(refused.status, 402)
+    assert.equal(refused.body.error, 'plan_limit')
+    assert.equal(refused.body.metric, 'webhooks')
+    assert.equal(refused.body.limit, 5)
+  })
+
+  test('an import of more than 2,000 rows is refused', async () => {
+    const header = 'First name,Last name,Email\n'
+    const rows = Array.from({ length: 2_001 }, (_, index) => `Row${index},Cap,row${index}@example.test\n`).join('')
+    const form = new FormData()
+    form.set('file', new File([header + rows], 'too-many.csv', { type: 'text/csv' }))
+    form.set('commit', '1')
+    const refused = await h.request('/import/contacts', { method: 'POST', body: form })
+    assert.equal(refused.status, 402)
+    assert.equal(refused.body.error, 'plan_limit')
+    assert.equal(refused.body.metric, 'import_rows')
+    assert.equal(refused.body.limit, 2_000)
+    assert.equal(refused.body.used, 2_001)
+  })
+
+  test('the AI cap answers plan_limit once the 50 drafts are spent', async () => {
+    h.env.AI = { run: async () => ({ response: 'A draft.' }) }
+    const deal = (await h.request('/deals', { method: 'POST', json: { title: 'AI cap deal' } })).body.deal
+    h.db.sqlite
+      .prepare(`INSERT INTO ai_usage (workspace_id, day, count) VALUES (?, ?, 50) ON CONFLICT(workspace_id, day) DO UPDATE SET count = 50`)
+      .run(workspaceId, today)
+
+    const refused = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
+    assert.equal(refused.status, 429)
+    assert.equal(refused.body.error, 'plan_limit')
+    assert.equal(refused.body.metric, 'ai_calls')
+    assert.equal(refused.body.limit, 50)
+    assert.equal(refused.body.used, 50)
+    assert.equal(typeof refused.body.resetsAt, 'number')
+  })
+
+  test('the degraded flag pauses AI but leaves cheap reads up', async () => {
+    // The deployment has used 90k of its 100k free requests today.
+    h.db.sqlite
+      .prepare(
+        `INSERT INTO usage_counters (workspace_id, period, metric, count) VALUES (?, ?, 'requests', 90000)
+         ON CONFLICT(workspace_id, period, metric) DO UPDATE SET count = 90000`,
+      )
+      .run(workspaceId, today)
+
+    const deal = (await h.request('/deals', { method: 'POST', json: { title: 'Degraded deal' } })).body.deal
+    const refused = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
+    assert.equal(refused.status, 503)
+    assert.equal(refused.body.error, 'service_busy')
+    assert.equal(typeof refused.body.resetsAt, 'number')
+    assert.ok(Number(refused.headers.get('retry-after')) > 0, 'the client is told when to come back')
+
+    // A page load still works, and the usage endpoint reports the state.
+    const list = await h.request('/contacts')
+    assert.equal(list.status, 200)
+    const usage = await h.request('/usage')
+    assert.equal(usage.status, 200)
+    assert.equal(usage.body.degraded, true)
+  })
+
+  test('the usage endpoint measures this workspace and its limits', async () => {
+    const usage = (await h.request('/usage')).body
+    assert.equal(usage.records.limit, 10_000)
+    assert.equal(usage.members.limit, 5)
+    assert.equal(usage.storage.limit, 500 * 1024 * 1024)
+    assert.equal(usage.storage.unit, 'bytes')
+    assert.equal(usage.aiCalls.limit, 50)
+    assert.equal(usage.emails.limit, 100)
+    assert.equal(usage.aiCalls.used, 50)
+    assert.ok(usage.records.used > 0)
+    assert.equal(typeof usage.resetsAt, 'number')
+    assert.ok(usage.resetsAt > Date.now(), 'the reset is in the future')
+  })
+
+  test('a second workspace has its own counters', async () => {
+    const other = userFixture()
+    h.actAs(other)
+    const usage = (await h.request('/usage')).body
+    assert.equal(usage.aiCalls.used, 0, 'no AI calls were spent here')
+    assert.equal(usage.members.used, 1)
+    assert.ok(usage.records.used < 10_000)
+    h.actAs(owner)
+  })
+})

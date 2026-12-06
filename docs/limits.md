@@ -55,9 +55,36 @@ Contact first/last 80, email 160, phone 40, title 80; company name 100, domain 1
 | Cursor encoding | `<position>\|<id>` | `parseCursor()` |
 | Position values | client-supplied float, unchanged | `PATCH /api/deals/:id` (B-06) |
 
+## Free-plan quotas (enforced server-side)
+
+The product is free-only, so each workspace is capped inside the Cloudflare and
+Firebase free allowances. Config lives in `src/worker/limits.ts` (`FREE_LIMITS`,
+`PLATFORM_BUDGET`); counters live in `usage_counters` (migration 0013).
+
+| Limit | Value | Enforced in |
+| --- | --- | --- |
+| Records (contacts + companies + deals) | 10,000 | `enforceRecordCapacity` middleware, CSV import, public lead forms |
+| Members | 5 active (owner included) | `POST /api/invitations/:token/accept` |
+| File storage | 500 MB/workspace, 10 MB/file, 4 MB/avatar | `routes/files.ts` |
+| AI drafts | 50/workspace/day | `routes/ai.ts` (guarded `ai_usage` upsert) |
+| Emails | 100/workspace/day | `routes/email-templates.ts` send, cadence cron (mailto drafts exempt) |
+| CSV import | 2,000 rows | `routes/data.ts` |
+| Webhooks | 5/workspace | `routes/webhooks.ts` |
+
+Refusals are `402 plan_limit` (capacity) or `429 plan_limit` (daily) with
+`{ error, message, metric, limit, used, resetsAt }`; `429` and `503` also carry
+`Retry-After`. The deployment-wide kill switch (`PLATFORM_BUDGET`: 90k requests,
+90k writes, 9.5k Neurons estimated at 50 Neurons per AI call) answers
+`503 service_busy` for expensive work only.
+
+Counters: `requests` and `writes` are added after each successful mutation;
+reads are sampled one in twenty (and the sample counts as twenty requests);
+`r2_bytes` follows uploads; `ai_calls` and `emails` are the daily allowances, so
+they are claimed before the work and refunded when it fails. Demo traffic and the
+public share/form pages are not counted.
+
 ## Not limited at all
 
 - Request rate (any endpoint).
-- Total storage or record count per workspace.
 - Concurrent connections/sessions (there are none).
 - Import/upload concurrency or retries.

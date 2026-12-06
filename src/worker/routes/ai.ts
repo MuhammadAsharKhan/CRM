@@ -4,6 +4,7 @@ import { AI_DAILY_CAP, buildDraftMessages, consumeAiCall, runAiDraft, type Draft
 import { privateJson } from '../auth'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
+import { bumpUsage, nextResetAt, platformStatus, planLimit, serviceBusy } from '../limits'
 import type { AiDraftType } from '../../shared/types'
 
 const TYPES: readonly AiDraftType[] = ['followup', 'summary', 'next_step']
@@ -36,6 +37,11 @@ ai.post('/draft', async (c) => {
 
   const db = c.get('db')
   const workspaceId = c.get('workspace').id
+
+  // The kill switch comes before any work: a deployment near its free allowance
+  // pauses AI for the rest of the UTC day, while cheap reads stay up.
+  const platform = await platformStatus(db)
+  if (platform.degraded) return serviceBusy(c, platform)
 
   // Only the fields a share page would show: no emails, no custom internals.
   const record =
@@ -76,13 +82,22 @@ ai.post('/draft', async (c) => {
   // Spend a call only once the record exists, but before the model runs.
   const allowance = await consumeAiCall(db, workspaceId)
   if (!allowance) {
-    return fail(c, 'rate_limited', `This workspace used its ${AI_DAILY_CAP} AI drafts for today. Try again tomorrow.`, 429)
+    return planLimit(c, {
+      metric: 'ai_calls',
+      limit: AI_DAILY_CAP,
+      used: AI_DAILY_CAP,
+      status: 429,
+      resetAt: nextResetAt(),
+      message: `This workspace has used its ${AI_DAILY_CAP} free-plan AI drafts for today. It resets at 00:00 UTC.`,
+    })
   }
 
   const history: DraftActivity[] = activities.results.map((row) => ({ kind: row.kind, body: row.body, createdAt: Number(row.created_at) }))
 
   try {
     const text = await runAiDraft(c.env, buildDraftMessages(type as AiDraftType, recordType, record, history))
+    // Only a completed draft is billed, and the global kill switch reads this row.
+    await bumpUsage(db, workspaceId, { ai_calls: 1 })
     return privateJson(c, { text, remaining: allowance.remaining })
   } catch {
     return fail(c, 'ai_unavailable', 'The model could not answer just now. Try again in a moment.', 503)

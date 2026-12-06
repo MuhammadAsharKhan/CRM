@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 
 import type { Me, Role } from '../../shared/types'
 import { ApiError, api, useMe } from '../lib/api'
+import { FreePlanSummary } from '../components/Usage'
 import { useToast } from '../components/ui'
 
 type Invite = { email: string; role: Role }
@@ -231,6 +232,7 @@ export function Onboarding() {
                   {field('timezone')}
                 </div>
               </div>
+              <FreePlanSummary />
             </div>
           )}
 

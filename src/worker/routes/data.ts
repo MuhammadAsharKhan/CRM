@@ -5,6 +5,7 @@ import { customFieldDefinitions } from '../custom-fields'
 import { hueFor, id, now } from '../db'
 import type { AppContext } from '../env'
 import { fail } from '../http'
+import { bumpUsage, FREE_LIMITS, platformStatus, planLimit, recordCount, serviceBusy } from '../limits'
 import { forbidUnless } from '../permissions'
 import { defaultPipelineId, stagesFor } from '../pipelines'
 import { CsvError, guessMapping, parseCsv, toCsv } from '../../shared/csv'
@@ -21,7 +22,12 @@ import { parseCompany, parseContact, parseDeal } from '../../shared/schemas'
  */
 
 const MAX_BYTES = 2 * 1024 * 1024
-const MAX_ROWS = 5_000
+/**
+ * A memory guard only: the 2 MB upload bound is the real ceiling. Parsing past the
+ * product cap lets the refusal report the actual row count as `plan_limit`
+ * instead of a generic "too many rows" validation error.
+ */
+const MAX_ROWS = 50_000
 /** D1 counts every INSERT; 50 rows per batch keeps a big import inside the budget. */
 const BATCH_SIZE = 50
 
@@ -115,6 +121,14 @@ data.post('/import/:entity', async (c) => {
   if (!parsed.header.some((column) => column.trim()) || !parsed.rows.length) {
     return fail(c, 'validation_error', 'That file has no column names or no rows.', 400, { file: 'Add a header row and at least one row.' })
   }
+  if (parsed.rows.length > FREE_LIMITS.importRows) {
+    return planLimit(c, {
+      metric: 'import_rows',
+      limit: FREE_LIMITS.importRows,
+      used: parsed.rows.length,
+      message: `An import is limited to ${FREE_LIMITS.importRows.toLocaleString('en-US')} rows on the free plan. Split the file and import the rest after.`,
+    })
+  }
 
   const mapping = Object.keys(parseMapping(mappingRaw, parsed.header)).length
     ? parseMapping(mappingRaw, parsed.header)
@@ -142,6 +156,20 @@ data.post('/import/:entity', async (c) => {
   const db = c.get('db')
   const workspaceId = c.get('workspace').id
   const userId = c.get('identity').userId
+
+  // Importing is expensive; the kill switch comes first, then the record cap.
+  const platform = await platformStatus(db)
+  if (platform.degraded) return serviceBusy(c, platform)
+  const records = await recordCount(db, workspaceId)
+  if (records + mapped.length > FREE_LIMITS.records) {
+    return planLimit(c, {
+      metric: 'records',
+      limit: FREE_LIMITS.records,
+      used: records,
+      message: `This import would pass the ${FREE_LIMITS.records.toLocaleString('en-US')}-record free-plan limit (${records.toLocaleString('en-US')} used). Import fewer rows or remove unused records.`,
+    })
+  }
+
   const companies = new Map<string, string>()
   if (entity === 'contacts') {
     const rows = await db.prepare(`SELECT id, lower(name) AS name FROM companies WHERE workspace_id = ?`).bind(workspaceId).all<{ id: string; name: string }>()
@@ -275,6 +303,9 @@ data.post('/import/:entity', async (c) => {
     if (statements.length) await db.batch(statements)
   }
 
+  // One statement per row was written, so the write meter follows the real work
+  // rather than the single request the middleware counted.
+  if (created) await bumpUsage(db, workspaceId, { writes: created })
   return privateJson(c, { created, skipped, errors, total: mapped.length })
 })
 

@@ -29,8 +29,9 @@ A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as
 | **Audit log** | Every successful create, update and delete writes one `audit_events` row (actor, action, target, metadata) from a single middleware, so no route can forget it. Owners and admins read it at `GET /api/audit` with actor/action filters and paging; Settings renders the table. |
 | **Share links** | A deal or company can be shared as a read-only public link (random token, only its SHA-256 hash stored, 1–365 day expiry, revocable). `GET /api/public/share/:token` returns a redacted payload and `GET /s/:token` renders a standalone page — never an email, phone or activity note. |
 | **Webhooks** | Owner/admin can register https endpoints for deal/contact/company events. Deliveries queue in `webhook_deliveries`, POST JSON with `X-CRM-Signature: sha256=<hmac>` and are retried three times with backoff by the 15-minute cron. The URL guard rejects non-https, credentials in the URL and private/loopback/metadata addresses. |
+| **Free-plan limits** | No paid tier: every workspace is capped inside the Cloudflare free allowances — 10,000 records, 5 members, 500 MB files, 50 AI drafts/day, 100 emails/day, 2,000 rows per import, 5 webhooks. A capped request answers `402`/`429 plan_limit` with `{ limit, used, resetsAt }`; a deployment near its platform budget pauses AI, imports and email with `503 service_busy` and `Retry-After` while reads stay up. `GET /api/usage` feeds Settings → Usage and the onboarding note. |
 | **AI drafting (optional)** | With the Workers AI binding, `POST /api/ai/draft` drafts a follow-up, an account summary or a next step from the record's public fields and its last five activities. A hard per-workspace cap (50 calls/day) is enforced through `ai_usage` (429 when spent). Without the binding the API answers `503 ai_unavailable` and `/me` reports `ai.available: false`, so the buttons disappear. Drafts are editable. |
-| **Settings** | Rename workspace, manage custom fields, pipelines, email templates, cadences, rotting threshold, goals, share links, webhooks, the audit log, lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
+| **Settings** | Rename workspace, see free-plan usage meters, manage custom fields, pipelines, email templates, cadences, rotting threshold, goals, share links, webhooks, the audit log, lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
 | **Accounts** | Firebase sign-in with Google or email/password, an invitation flow (`/invite/:token`), and a three-step onboarding that names the workspace, picks its timezone, chooses sample data and invites teammates. |
 | **Marketing + demo** | A public landing page at `/`, and `/demo` — a seeded, read-only workspace anyone can browse before signing up. |
 
@@ -244,7 +245,16 @@ Indexes: `(workspace_id, stage, position)`, `(workspace_id, pipeline_id, stage)`
 | `webhook_deliveries` | one row per attempt: `event`, `payload`, `attempts`, `next_attempt_at`, `status` (`pending`/`delivered`/`failed`), `last_error`. Indexed on `(status, next_attempt_at)` for the cron walk |
 | `ai_usage` | `(workspace_id, day)` → `count`, incremented with a guarded upsert so the cap cannot be exceeded |
 
-Migration `0012_differentiators.sql` adds these plus the audit actor index, so `SCHEMA_VERSION` is 12.
+Migration `0012_differentiators.sql` adds these plus the audit actor index.
+
+### Free-plan usage
+
+| Table / column | Purpose |
+| --- | --- |
+| `usage_counters` | `(workspace_id, period, metric)` → `count`. `period` is a UTC day; `metric` is `requests`, `writes`, `reads`, `r2_bytes`, `ai_calls` or `emails`. Incremented with an atomic upsert; the platform kill switch sums the same rows for the day. Indexed on `(period, metric)` |
+| `contacts.avatar_bytes` | the stored avatar's size, so the 500 MB file cap includes avatars and replacing one returns the old bytes |
+
+Migration `0013_usage_limits.sql` adds these, so `SCHEMA_VERSION` is 13.
 
 ### `activities`
 `id` PK, `workspace_id`, `kind` (`note | call | email | meeting | stage | file | created`), `body`, `contact_id`, `deal_id`, `company_id`, `actor_id`, `created_at`.
@@ -340,10 +350,11 @@ Identity comes from one provider (`src/worker/identity.ts`); the workspace comes
 | `GET` `POST` | `/api/webhooks` | List (never the secret) and create `{ url, events, active? }` → returns the signing secret once (owner/admin) |
 | `PATCH` `DELETE` | `/api/webhooks/:id` | Pause/resume, change URL or events, delete (owner/admin) |
 | `POST` | `/api/webhooks/:id/test` | Queues one `ping` delivery for the next cron run |
-| `POST` | `/api/ai/draft` | `{ type: followup\|summary\|next_step, recordType, recordId }` → `{ text, remaining }`; `503 ai_unavailable` without the binding, `429` past the daily cap |
+| `POST` | `/api/ai/draft` | `{ type: followup\|summary\|next_step, recordType, recordId }` → `{ text, remaining }`; `503 ai_unavailable` without the binding, `429 plan_limit` past the daily cap, `503 service_busy` while the deployment is degraded |
+| `GET` | `/api/usage` | The free-plan snapshot: `{ day, resetsAt, degraded, records, storage, members, aiCalls, emails, webhooks }`, each meter `{ used, limit, unit }` |
 | `GET` | `/api/duplicates?entity=contacts\|companies` | `{ entity, scanned, clusters }`; clusters carry `reason` (`email`/`phone`/`domain`/`name`), the shared `key` and `records` (≤ 500 rows scanned) |
 | `POST` | `/api/merge` | `{ entity, primaryId, mergeIds: string[] }` (≤ 20). Moves children, fills blanks, deletes the secondaries and returns `{ merged, primaryId, record }`. Owner/admin or the record owner; a foreign id is `404` |
-| `POST` | `/api/import/contacts\|companies\|deals` | multipart `file` (CSV ≤ 2 MB, ≤ 5,000 rows). Without `commit` it returns `{ columns, mapping, targets, rows (10), total }`; with `commit=1` and a `mapping` JSON it imports in batches of 50 and returns `{ created, skipped, errors: [{ row, message }] }` |
+| `POST` | `/api/import/contacts\|companies\|deals` | multipart `file` (CSV ≤ 2 MB, ≤ 2,000 rows). Without `commit` it returns `{ columns, mapping, targets, rows (10), total }`; with `commit=1` and a `mapping` JSON it imports in batches of 50 and returns `{ created, skipped, errors: [{ row, message }] }` |
 | `GET` | `/api/export/:entity.csv` | `contacts`, `companies` or `deals` as a UTF-8 CSV of the caller's workspace, with the custom-field columns appended |
 | `POST` | `/api/files` | multipart: `file` + one of `contactId`/`dealId`/`companyId`; ≤ 10 MB |
 | `GET` | `/api/files/:id` | Streams the object; `?download` forces `attachment` |
@@ -366,10 +377,11 @@ Every failure returns one envelope, never cached:
 | `403` | `forbidden`, `access_revoked`, `read_only_demo` | Mutation from a foreign/absent Origin, a deactivated account/membership, or any write against `/api/demo/*` |
 | `404` | `not_found` | Record not found (or not owned by this workspace) |
 | `409` | `stale_write`, `neighbour_moved`, `invalid_neighbour`, `idempotency_conflict`, `conflict`, `pipeline_default`, `pipeline_in_use`, `stage_in_use` | Concurrent edit lost the race; the body carries the current record where useful. The last three refuse deleting the default pipeline, a pipeline that still holds deals, or a stage that still holds deals |
-| `429` | `rate_limited` | Too many requests (per action, or 10/min per IP on a public lead form); `Retry-After` and `X-RateLimit-*` are set |
+| `402` | `plan_limit` | Free-plan capacity reached (records, members, storage, webhooks); body carries `metric`, `limit`, `used`, `resetsAt` |
+| `429` | `rate_limited`, `plan_limit` | Too many requests (per action, or 10/min per IP on a public lead form), or a daily free-plan allowance (AI drafts, emails) is spent; `Retry-After` and `X-RateLimit-*`/`resetsAt` are set |
 | `413` | `payload_too_large` | Upload over the size limit |
 | `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
-| `503` | `database_missing`, `storage_missing`, `migration_required` | Setup/migration problem; the app renders the setup screen |
+| `503` | `database_missing`, `storage_missing`, `migration_required`, `service_busy`, `ai_unavailable` | Setup/migration problem; the deployment paused expensive work for the day (`Retry-After` set); or Workers AI is not configured |
 
 **Assignment UI.** Contact, company and deal detail views and the deal drawer show an assignee picker, an `Assigned to … · Added by … · Updated by …` line, and activity timelines name the actor. Contacts and the deals list have row checkboxes with a bulk-assign bar that calls `/assign`. The pickers read `GET /api/members`.
 
@@ -513,7 +525,8 @@ npm run test:unit # migrations only, no server
 | `tests/audit.test.mjs` | create/update/delete each write a row with actor and target, a member change is logged, actor/action filters, member and viewer refused, tenant isolation |
 | `tests/share-links.test.mjs` | a deal link returns a redacted payload (no email, phone or internal note), the standalone HTML page renders, revoked and expired links 404, company links list names only, bad tokens/foreign records refused, tokens are never listed |
 | `tests/webhooks.test.mjs` | non-https, private, loopback, metadata and credential-bearing URLs refused; a signature verifies as HMAC-SHA256 of the body; retries back off and stop after four attempts; the test ping is delivered; owner/admin and tenant scoping |
-| `tests/ai.test.mjs` | no binding → 503 and `ai.available: false`; with a binding the draft returns text, only the caller's record is in the prompt, bad input/unknown records spend nothing, and the daily cap returns 429 without exceeding 50 |
+| `tests/ai.test.mjs` | no binding → 503 and `ai.available: false`; with a binding the draft returns text, only the caller's record is in the prompt, bad input/unknown records spend nothing, and the daily cap returns 429 `plan_limit` without exceeding 50 |
+| `tests/limits.test.mjs` | the 10,001st record, 6th member, 6th webhook and a >2,000-row import are refused with `plan_limit` and the used/limit numbers; a refused invitation accept stays pending; the AI cap answers 429; the degraded flag turns AI into `503 service_busy` with `Retry-After` while `GET /contacts` still works; `/usage` reports the meters and a second workspace has its own |
 | `tests/automation.test.mjs` | template rendering and HTML escaping, `mailto` fallback without a key, settings-only template/sequence CRUD; a cadence runs a task step and an email step, advances, completes, and a re-run of the same cron is a no-op; a reply or a closed deal stops the enrollment; the rotting job flags + notifies once, the filter and reset work; an `@mention` produces a notification visible in the next poll and can be marked read; cross-workspace isolation; an unknown cron string does nothing |
 | `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned, `/members` (active only, emails hidden from members) |
 

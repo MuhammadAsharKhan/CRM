@@ -3,7 +3,7 @@ import type { Context } from 'hono'
 import type { ErrorCode, FieldErrors } from '../shared/errors'
 import type { AppContext } from './env'
 
-type Status = 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500 | 503
+type Status = 400 | 401 | 402 | 403 | 404 | 409 | 413 | 429 | 500 | 503
 
 /** The single failure path: `{ error: code, message, fields? }`, never cached. */
 export function fail(c: Context<AppContext>, error: ErrorCode, message: string, status: Status, fields?: FieldErrors) {

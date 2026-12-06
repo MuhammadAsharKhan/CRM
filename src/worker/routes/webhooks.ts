@@ -4,6 +4,7 @@ import { privateJson } from '../auth'
 import { id, mapWebhook, now } from '../db'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
+import { FREE_LIMITS, planLimit } from '../limits'
 import { forbidUnless } from '../permissions'
 import { webhookUrlProblem } from '../webhooks'
 import { parseWebhook } from '../../shared/schemas'
@@ -35,6 +36,18 @@ webhooks.post('/', async (c) => {
 
   const problem = webhookUrlProblem(value.url)
   if (problem) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, { url: problem })
+
+  const db = c.get('db')
+  const workspaceId = c.get('workspace').id
+  const used = Number((await db.prepare(`SELECT COUNT(*) AS n FROM webhooks WHERE workspace_id = ?`).bind(workspaceId).first<{ n: number }>())?.n ?? 0)
+  if (used >= FREE_LIMITS.webhooks) {
+    return planLimit(c, {
+      metric: 'webhooks',
+      limit: FREE_LIMITS.webhooks,
+      used,
+      message: `The free plan allows ${FREE_LIMITS.webhooks} webhooks per workspace. Delete one to add another.`,
+    })
+  }
 
   const key = secret()
   const t = now()

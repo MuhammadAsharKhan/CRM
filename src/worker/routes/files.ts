@@ -7,13 +7,14 @@ import { hasForeignLink } from '../assignment'
 import { forbidRecord } from '../permissions'
 import { id, mapFile, now } from '../db'
 import type { AppContext } from '../env'
+import { bumpUsage, FREE_LIMITS, formatBytes, planLimit, storageBytes } from '../limits'
 
 // Files live in R2 under <workspace>/<random>; the row in D1 is the only way to
 // reach a key, and every read first resolves the row inside the caller's
 // workspace, so a key can never be reached from another tenant.
 export const files = new Hono<AppContext>()
 
-const MAX_BYTES = 10 * 1024 * 1024
+const MAX_BYTES = FREE_LIMITS.fileBytes
 
 function requireBucket(bucket: R2Bucket | undefined) {
   if (!bucket) {
@@ -59,6 +60,18 @@ files.post('/', async (c) => {
     return fail(c, 'cross_workspace_link', 'That contact, deal or company belongs to another workspace.', 400)
   }
 
+  // The workspace's 500 MB is checked after the per-file rule, so the message
+  // names whichever limit was actually hit.
+  const used = await storageBytes(db, workspaceId)
+  if (used + file.size > FREE_LIMITS.storageBytes) {
+    return planLimit(c, {
+      metric: 'r2_bytes',
+      limit: FREE_LIMITS.storageBytes,
+      used,
+      message: `This workspace is at its ${formatBytes(FREE_LIMITS.storageBytes)} free-plan file storage (${formatBytes(used)} used). Delete a file to upload another.`,
+    })
+  }
+
   const fileId = id()
   const key = `${workspaceId}/${fileId}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
@@ -77,6 +90,7 @@ files.post('/', async (c) => {
       )
       .bind(id(), workspaceId, `Attached ${file.name.slice(0, 200)}`, contactId, dealId, companyId, userId, t),
   ])
+  await bumpUsage(db, workspaceId, { r2_bytes: file.size })
   const row = await db.prepare(`SELECT * FROM files WHERE workspace_id = ? AND id = ?`).bind(workspaceId, fileId).first()
   return privateJson(c, { file: mapFile(row as Record<string, unknown>) }, 201)
 })
@@ -124,9 +138,9 @@ files.put('/avatar/:contactId', async (c) => {
   const workspaceId = c.get('workspace').id
   const contactId = c.req.param('contactId')
   const contact = await db
-    .prepare(`SELECT avatar_key, created_by, assignee_id FROM contacts WHERE workspace_id = ? AND id = ?`)
+    .prepare(`SELECT avatar_key, avatar_bytes, created_by, assignee_id FROM contacts WHERE workspace_id = ? AND id = ?`)
     .bind(workspaceId, contactId)
-    .first<{ avatar_key: string | null; created_by: string | null; assignee_id: string | null }>()
+    .first<{ avatar_key: string | null; avatar_bytes: number; created_by: string | null; assignee_id: string | null }>()
   if (!contact) return fail(c, 'not_found', 'Not found.', 404)
   const deniedEdit = forbidRecord(c, 'update', contact)
   if (deniedEdit) return deniedEdit
@@ -135,10 +149,23 @@ files.put('/avatar/:contactId', async (c) => {
   if (!(file instanceof File)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Required.' })
   const mime = await sniffMime(file)
   if (!isImageMime(mime)) return fail(c, 'validation_error', 'Choose a PNG, JPEG, WebP or GIF image.', 400, { file: 'Unsupported image type.' })
-  if (file.size > 4 * 1024 * 1024) return fail(c, 'payload_too_large', 'Images are limited to 4 MB.', 413)
+  if (file.size > FREE_LIMITS.avatarBytes) return fail(c, 'payload_too_large', 'Images are limited to 4 MB.', 413)
+  // Replacing an avatar frees the old one, so only the difference is charged.
+  const used = (await storageBytes(db, workspaceId)) - Number(contact.avatar_bytes ?? 0)
+  if (used + file.size > FREE_LIMITS.storageBytes) {
+    return planLimit(c, {
+      metric: 'r2_bytes',
+      limit: FREE_LIMITS.storageBytes,
+      used,
+      message: `This workspace is at its ${formatBytes(FREE_LIMITS.storageBytes)} free-plan file storage (${formatBytes(used)} used). Delete a file to upload another.`,
+    })
+  }
   const key = `${workspaceId}/avatars/${contactId}/${crypto.randomUUID()}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
-  await db.prepare(`UPDATE contacts SET avatar_key = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`).bind(key, now(), workspaceId, contactId).run()
+  await db
+    .prepare(`UPDATE contacts SET avatar_key = ?, avatar_bytes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`)
+    .bind(key, file.size, now(), workspaceId, contactId)
+    .run()
   if (contact.avatar_key) await bucket.delete(contact.avatar_key)
   return privateJson(c, { avatarKey: key })
 })

@@ -25,6 +25,7 @@ import type {
   ShareLink,
   StoredFile,
   Task,
+  Usage,
   Webhook,
 } from '../../shared/types'
 import type { Page } from '../../shared/pagination'
@@ -108,6 +109,10 @@ const qs = (params: Record<string, string | number | undefined>) => {
 // Queries
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false, staleTime: 60_000 })
+
+/** The free-plan meters; refreshed often so a cap is visible before it is hit. */
+export const useUsage = () =>
+  useQuery({ queryKey: ['usage'], queryFn: () => api<Usage>('/usage'), staleTime: 30_000 })
 export const useOverview = () => useQuery({ queryKey: ['overview'], queryFn: () => api<Overview>('/overview') })
 
 export interface ContactsQuery {

@@ -4,6 +4,7 @@ import { privateJson } from '../auth'
 import { hueFor, id, now, requireDb } from '../db'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
+import { FREE_LIMITS, planLimit, recordCount } from '../limits'
 import { forbidUnless } from '../permissions'
 import { defaultPipelineId, stagesFor } from '../pipelines'
 import { parseLeadForm } from '../../shared/schemas'
@@ -228,6 +229,17 @@ publicForms.post('/:slug', async (c) => {
   const t = now()
   const contactId = id()
   const workspaceId = row.workspace_id
+  // A submission creates a contact and, when the form asks for one, a deal. Both
+  // count against the workspace's 10,000-record free-plan cap.
+  const records = await recordCount(db, workspaceId)
+  if (records + 1 + (Number(row.create_deal) === 1 ? 1 : 0) > FREE_LIMITS.records) {
+    return planLimit(c, {
+      metric: 'records',
+      limit: FREE_LIMITS.records,
+      used: records,
+      message: 'This form cannot accept more submissions: the workspace is at its free-plan record limit.',
+    })
+  }
   const statements = [
     db
       .prepare(

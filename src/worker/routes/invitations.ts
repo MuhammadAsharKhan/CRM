@@ -5,6 +5,7 @@ import type { AppContext } from '../env'
 import { rateLimit } from '../security'
 import { fail, readJson } from '../http'
 import { id, now, requireDb } from '../db'
+import { FREE_LIMITS, memberCount, planLimit } from '../limits'
 import { forbidUnless } from '../permissions'
 import type { Role } from '../../shared/types'
 
@@ -232,6 +233,18 @@ acceptInvitation.post('/:token/accept', async (c) => {
   const email = identity.email ? normalizeEmail(identity.email) : ''
   if (!email || email !== normalizeEmail(invitation.email)) {
     return fail(c, 'forbidden', 'This invitation was sent to a different email address.', 403)
+  }
+
+  // The seat cap is checked before the token is claimed, so a refused accept
+  // leaves the invitation pending for when a seat frees up.
+  const used = await memberCount(db, invitation.workspace_id)
+  if (used >= FREE_LIMITS.members) {
+    return planLimit(c, {
+      metric: 'members',
+      limit: FREE_LIMITS.members,
+      used,
+      message: `This workspace has all ${FREE_LIMITS.members} seats on the free plan. An owner or admin can remove a member to make room.`,
+    })
   }
 
   const t = now()

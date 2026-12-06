@@ -5,8 +5,9 @@
 
 import type { AiDraftType } from '../shared/types'
 import type { Env } from './env'
+import { FREE_LIMITS } from './limits'
 
-export const AI_DAILY_CAP = 50
+export const AI_DAILY_CAP = FREE_LIMITS.aiCallsPerDay
 
 /** UTC day key, matching Workers AI's own daily reset (00:00 UTC). */
 function aiDay(at = Date.now()): string {

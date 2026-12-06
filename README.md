@@ -29,6 +29,33 @@ Every request is handled as the workspace owner, so the app opens straight into
 the seeded sample workspace. Settings can rename it, restore the sample data or
 clear it.
 
+## Free plan
+
+There is no paid tier. Every workspace is capped so it fits inside the
+Cloudflare and Firebase free allowances, and the caps are enforced by the Worker
+(client checks are only cosmetic):
+
+| Limit | Free plan |
+| --- | --- |
+| Records (contacts + companies + deals) | 10,000 per workspace |
+| Members | 5 per workspace (owner included) |
+| File storage | 500 MB per workspace, 10 MB per file |
+| AI drafts | 50 per workspace per day |
+| Emails sent | 100 per workspace per day (mailto drafts are unlimited) |
+| CSV import | 2,000 rows per import |
+| Webhooks | 5 per workspace |
+
+A capped request answers `402 plan_limit` (capacity) or `429 plan_limit` (daily
+allowance) with `{ error, message, metric, limit, used, resetsAt }`, and the UI
+explains it as "Free plan limit reached — remove unused records or wait until
+reset." Daily meters reset at 00:00 UTC; `GET /api/usage` and Settings → Usage
+show them.
+
+The deployment also watches its own platform budget. Once a day's traffic passes
+90k requests, 90k D1 writes or the AI-Call estimate for 9.5k Neurons, expensive
+work (AI drafts, imports, email sending) answers `503 service_busy` with a
+`Retry-After` until the reset, while normal reads and writes keep working.
+
 ## Deploy
 
 ```sh

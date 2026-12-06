@@ -8,7 +8,7 @@ import type { AppContext } from './env'
  * are applied by `npm run migrate`; nothing is created at request time.
  * tests/schema-version.test.mjs asserts this equals the highest migration file.
  */
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export class MigrationRequiredError extends Error {
   constructor() {

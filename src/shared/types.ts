@@ -372,6 +372,30 @@ export interface AiDraft {
   remaining: number
 }
 
+/** One meter on Settings → Usage: what has been used against a free-plan cap. */
+export interface UsageMeter {
+  used: number
+  limit: number
+  /** `bytes` renders as MB/GB; `count` renders as a number. */
+  unit: 'count' | 'bytes'
+}
+
+/** The whole free-plan picture for one workspace, plus the platform state. */
+export interface Usage {
+  /** The UTC day the daily meters belong to. */
+  day: string
+  /** When the daily meters reset, as a timestamp (00:00 UTC tomorrow). */
+  resetsAt: number
+  /** True when the deployment is near a platform limit and expensive work is paused. */
+  degraded: boolean
+  records: UsageMeter
+  storage: UsageMeter
+  members: UsageMeter
+  aiCalls: UsageMeter
+  emails: UsageMeter
+  webhooks: UsageMeter
+}
+
 export interface Me {
   user: { sub: string; name?: string; email?: string; picture?: string }
   workspace: {
