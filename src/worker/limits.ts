@@ -45,6 +45,18 @@ export const PLATFORM_BUDGET = {
 } as const
 
 /**
+ * R2's free allowance for the whole account: 10 GB stored, 1M Class A
+ * operations (puts and deletes) and 10M Class B operations (reads) a month.
+ * The caps sit a little under each number so the deployment refuses the write or
+ * the download that would cross the line, instead of being billed for it.
+ */
+export const R2_BUDGET = {
+  storageBytes: 9 * GB,
+  classAPerMonth: 800_000,
+  classBPerMonth: 8_000_000,
+} as const
+
+/**
  * A draft is billed in Neurons by token count, which the binding does not report
  * back. A short 8B-model completion costs well under this; using a fixed estimate
  * keeps the kill switch predictable and errs towards pausing early.
@@ -59,6 +71,17 @@ export type UsageMetric = 'requests' | 'writes' | 'reads' | 'r2_bytes' | 'ai_cal
 /** UTC day key, matching Workers AI's and the platform's daily reset. */
 export function utcDay(at = Date.now()): string {
   return new Date(at).toISOString().slice(0, 10)
+}
+
+/** UTC month key: R2's free allowance resets on the 1st, not daily. */
+export function utcMonth(at = Date.now()): string {
+  return new Date(at).toISOString().slice(0, 7)
+}
+
+/** The next 00:00 UTC on the 1st of the following month, as a timestamp. */
+function nextMonthAt(at = Date.now()): number {
+  const date = new Date(at)
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
 }
 
 /** The next 00:00 UTC, as a timestamp. */
@@ -119,6 +142,92 @@ export async function storageBytes(db: D1Database, workspaceId: string): Promise
     .bind(workspaceId, workspaceId)
     .first<{ n: number }>()
   return Number(row?.n ?? 0)
+}
+
+/** Bytes stored in R2 for the whole deployment: the free allowance is account-wide. */
+export async function r2StoredBytes(db: D1Database): Promise<number> {
+  // R2's free allowance is billed per account, so this total sums every
+  // workspace's bytes on purpose. It reads sizes only, never record contents.
+  const row = await db
+    .prepare(
+      // tenant-global: account-wide R2 storage total for the free-allowance cap.
+      `SELECT (SELECT COALESCE(SUM(size), 0) FROM files)
+            + (SELECT COALESCE(SUM(avatar_bytes), 0) FROM contacts) AS n`,
+    )
+    .first<{ n: number }>()
+  return Number(row?.n ?? 0)
+}
+
+export type R2Metric = 'r2_writes' | 'r2_reads'
+
+/** Class A (puts, deletes) or Class B (reads) operations this month, everywhere. */
+export async function r2OpsThisMonth(db: D1Database, metric: R2Metric, at = Date.now()): Promise<number> {
+  const row = await db
+    .prepare(`SELECT COALESCE(SUM(count), 0) AS n FROM r2_ops WHERE period = ? AND metric = ?`)
+    .bind(utcMonth(at), metric)
+    .first<{ n: number }>()
+  return Number(row?.n ?? 0)
+}
+
+/** Records one billable R2 operation for this workspace and month. */
+export async function bumpR2Ops(db: D1Database, workspaceId: string, metric: R2Metric, by = 1, at = Date.now()): Promise<void> {
+  if (by <= 0) return
+  await db
+    .prepare(
+      `INSERT INTO r2_ops (workspace_id, period, metric, count) VALUES (?, ?, ?, ?)
+       ON CONFLICT(workspace_id, period, metric) DO UPDATE SET count = count + excluded.count`,
+    )
+    .bind(workspaceId, utcMonth(at), metric, Math.round(by))
+    .run()
+}
+
+/**
+ * The R2 refusal: 429 with the first of next month, so a client knows this is a
+ * monthly allowance rather than a bug.
+ */
+export function r2Limit(c: Context<AppContext>, input: { metric: string; limit: number; used: number; message: string }) {
+  const resetsAt = nextMonthAt()
+  c.header('Cache-Control', 'private, no-store')
+  c.header('Retry-After', String(Math.max(1, Math.ceil((resetsAt - Date.now()) / 1000))))
+  return c.json(
+    { error: 'plan_limit' as const, message: input.message, metric: input.metric, limit: input.limit, used: input.used, resetsAt },
+    429,
+  )
+}
+
+/**
+ * Refuses work that would take the deployment past R2's free allowance. Checked
+ * before the object is touched, so a refused upload writes nothing.
+ */
+export async function r2Capacity(
+  c: Context<AppContext>,
+  db: D1Database,
+  need: { bytes?: number; ops?: R2Metric },
+): Promise<Response | null> {
+  if (need.ops) {
+    const limit = need.ops === 'r2_writes' ? R2_BUDGET.classAPerMonth : R2_BUDGET.classBPerMonth
+    const used = await r2OpsThisMonth(db, need.ops)
+    if (used >= limit) {
+      return r2Limit(c, {
+        metric: need.ops,
+        limit,
+        used,
+        message: `File storage is at its free-plan ${need.ops === 'r2_writes' ? 'upload' : 'download'} allowance for this month (${used.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')}). It resets on the 1st.`,
+      })
+    }
+  }
+  if (need.bytes) {
+    const used = await r2StoredBytes(db)
+    if (used + need.bytes > R2_BUDGET.storageBytes) {
+      return r2Limit(c, {
+        metric: 'r2_storage',
+        limit: R2_BUDGET.storageBytes,
+        used,
+        message: `File storage is at its ${formatBytes(R2_BUDGET.storageBytes)} free-plan ceiling (${formatBytes(used)} used). Delete a file to make room.`,
+      })
+    }
+  }
+  return null
 }
 
 /** Active memberships, owner included. */
@@ -315,6 +424,11 @@ export async function pruneUsageCounters(env: { DB?: D1Database }, at = Date.now
     `DELETE FROM usage_counters WHERE rowid IN (SELECT rowid FROM usage_counters WHERE period < ? LIMIT ?)`,
   )
     .bind(cutoff, PRUNE_BATCH)
+    .run()
+  // Monthly R2 counters outlive the daily window by a month, so they are pruned
+  // against their own cutoff (the month before last) instead of the day cutoff.
+  await env.DB.prepare(`DELETE FROM r2_ops WHERE period < ?`)
+    .bind(utcMonth(at - 62 * DAY_MS))
     .run()
   return Number(result.meta.changes ?? 0)
 }

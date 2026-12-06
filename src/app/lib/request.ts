@@ -34,7 +34,9 @@ export interface RequestDeps {
 /** Turns a response into a value, or into an `ApiError` carrying the server code. */
 export async function parseResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
-    let message = response.statusText
+    // statusText is empty on HTTP/2 and for some proxies, which would otherwise
+    // put a blank error on screen.
+    let message = response.statusText || 'Something went wrong. Please try again.'
     let code: string | undefined
     let fields: Record<string, string> | undefined
     try {
@@ -52,6 +54,25 @@ export async function parseResponse<T>(response: Response): Promise<T> {
 }
 
 /**
+ * `fetch` rejects with a bare TypeError ("Failed to fetch" in Chrome,
+ * "Load failed" in Safari) when the network is down. Those browser strings are
+ * true but useless on screen, so they become one sentence a person can act on.
+ */
+async function call(
+  send: RequestDeps['send'],
+  path: string,
+  init: RequestInitWithJson | undefined,
+  token: string | null,
+): Promise<Response> {
+  try {
+    return await send(path, init, token)
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError(0, 'Could not reach the server. Check your connection and try again.', 'network_error')
+  }
+}
+
+/**
  * Sends a request with the current token. A 401 refreshes the token once and
  * retries, because an ID token can expire between requests; a second 401 means
  * the session is really gone, so the session ends instead of looping.
@@ -61,12 +82,12 @@ export async function request<T>(
   init: RequestInitWithJson | undefined,
   { send, token, endSession }: RequestDeps,
 ): Promise<T> {
-  const first = await send(path, init, await token())
+  const first = await call(send, path, init, await token())
   if (first.status !== 401) return parseResponse<T>(first)
 
   const refreshed = await token(true)
   if (refreshed) {
-    const retry = await send(path, init, refreshed)
+    const retry = await call(send, path, init, refreshed)
     if (retry.status !== 401) return parseResponse<T>(retry)
   }
 

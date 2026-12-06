@@ -7,7 +7,7 @@ import { hasForeignLink } from '../assignment'
 import { forbidRecord } from '../permissions'
 import { id, mapFile, now } from '../db'
 import type { AppContext } from '../env'
-import { bumpUsage, FREE_LIMITS, formatBytes, planLimit, storageBytes } from '../limits'
+import { bumpR2Ops, bumpUsage, FREE_LIMITS, formatBytes, planLimit, r2Capacity, storageBytes } from '../limits'
 
 // Files live in R2 under <workspace>/<random>; the row in D1 is the only way to
 // reach a key, and every read first resolves the row inside the caller's
@@ -90,6 +90,10 @@ files.post('/', async (c) => {
   // names whichever limit was actually hit.
   const used = await storageBytes(db, workspaceId)
   if (used + file.size > FREE_LIMITS.storageBytes) return storageLimit(c, used)
+  // The deployment's own R2 allowance is checked after the workspace's, so the
+  // message names whichever ceiling was actually reached.
+  const capacity = await r2Capacity(c, db, { bytes: file.size, ops: 'r2_writes' })
+  if (capacity) return capacity
 
   const fileId = id()
   const storedName = safeFileName(file.name)
@@ -111,6 +115,7 @@ files.post('/', async (c) => {
       .bind(id(), workspaceId, `Attached ${storedName}`, contactId, dealId, companyId, userId, t),
   ])
   await bumpUsage(db, workspaceId, { r2_bytes: file.size })
+  await bumpR2Ops(db, workspaceId, 'r2_writes')
   const row = await db.prepare(`SELECT * FROM files WHERE workspace_id = ? AND id = ?`).bind(workspaceId, fileId).first()
   return privateJson(c, { file: mapFile(row as Record<string, unknown>) }, 201)
 })
@@ -118,10 +123,14 @@ files.post('/', async (c) => {
 files.get('/:id', async (c) => {
   const bucket = requireBucket(c.env.FILES)
   const workspaceId = c.get('workspace').id
-  const row = await c.get('db').prepare(`SELECT key, name, mime FROM files WHERE workspace_id = ? AND id = ?`).bind(workspaceId, c.req.param('id')).first<{ key: string; name: string; mime: string }>()
+  const db = c.get('db')
+  const row = await db.prepare(`SELECT key, name, mime FROM files WHERE workspace_id = ? AND id = ?`).bind(workspaceId, c.req.param('id')).first<{ key: string; name: string; mime: string }>()
   if (!row) return fail(c, 'not_found', 'Not found.', 404)
+  const capacity = await r2Capacity(c, db, { ops: 'r2_reads' })
+  if (capacity) return capacity
   const object = await bucket.get(row.key)
   if (!object) return fail(c, 'not_found', 'Not found.', 404)
+  await bumpR2Ops(db, workspaceId, 'r2_reads')
   // Only images may render inline; everything else is forced to download.
   const disposition = c.req.query('download') !== undefined || !row.mime.startsWith('image/') ? 'attachment' : 'inline'
   return new Response(object.body, {
@@ -146,8 +155,11 @@ files.delete('/:id', async (c) => {
   if (!row) return fail(c, 'not_found', 'Not found.', 404)
   const denied = forbidRecord(c, 'delete', row)
   if (denied) return denied
+  const capacity = await r2Capacity(c, db, { ops: 'r2_writes' })
+  if (capacity) return capacity
   await db.prepare(`DELETE FROM files WHERE workspace_id = ? AND id = ?`).bind(workspaceId, c.req.param('id')).run()
   await bucket.delete(row.key)
+  await bumpR2Ops(db, workspaceId, 'r2_writes')
   return privateJson(c, { ok: true })
 })
 
@@ -173,8 +185,12 @@ files.put('/avatar/:contactId', async (c) => {
   // Replacing an avatar frees the old one, so only the difference is charged.
   const used = (await storageBytes(db, workspaceId)) - Number(contact.avatar_bytes ?? 0)
   if (used + file.size > FREE_LIMITS.storageBytes) return storageLimit(c, used)
+  const capacity = await r2Capacity(c, db, { bytes: file.size, ops: 'r2_writes' })
+  if (capacity) return capacity
   const key = `${workspaceId}/avatars/${contactId}/${crypto.randomUUID()}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
+  // Replacing writes one object and deletes another: two Class A operations.
+  await bumpR2Ops(db, workspaceId, 'r2_writes', contact.avatar_key ? 2 : 1)
   await db
     .prepare(`UPDATE contacts SET avatar_key = ?, avatar_bytes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`)
     .bind(key, file.size, now(), workspaceId, contactId)
@@ -186,10 +202,14 @@ files.put('/avatar/:contactId', async (c) => {
 files.get('/avatar/:contactId', async (c) => {
   const bucket = requireBucket(c.env.FILES)
   const workspaceId = c.get('workspace').id
-  const contact = await c.get('db').prepare(`SELECT avatar_key FROM contacts WHERE workspace_id = ? AND id = ?`).bind(workspaceId, c.req.param('contactId')).first<{ avatar_key: string | null }>()
+  const db = c.get('db')
+  const contact = await db.prepare(`SELECT avatar_key FROM contacts WHERE workspace_id = ? AND id = ?`).bind(workspaceId, c.req.param('contactId')).first<{ avatar_key: string | null }>()
   if (!contact?.avatar_key) return fail(c, 'not_found', 'Not found.', 404)
+  const capacity = await r2Capacity(c, db, { ops: 'r2_reads' })
+  if (capacity) return capacity
   const object = await bucket.get(contact.avatar_key)
   if (!object) return fail(c, 'not_found', 'Not found.', 404)
+  await bumpR2Ops(db, workspaceId, 'r2_reads')
   return new Response(object.body, {
     headers: {
       'Content-Type': object.httpMetadata?.contentType ?? 'image/jpeg',

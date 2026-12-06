@@ -60,6 +60,7 @@ const GLOBAL_TABLES = new Set([
   'rate_limits',
   'idempotency_keys',
   'usage_counters',
+  'r2_ops',
 ])
 
 const SQL_HINT = /\b(select|insert\s+into|update|delete\s+from|with)\b/i

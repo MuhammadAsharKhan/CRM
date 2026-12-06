@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const persist = mkdtempSync(join(tmpdir(), 'crm-0008-'))
 const wranglerBin = join(root, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
-const TENANT_TABLES = ['companies', 'contacts', 'deals', 'activities', 'tasks', 'files', 'usage_counters']
+const TENANT_TABLES = ['companies', 'contacts', 'deals', 'activities', 'tasks', 'files', 'usage_counters', 'r2_ops']
 const MIGRATIONS = readdirSync(join(root, 'migrations'))
   .filter((file) => file.endsWith('.sql'))
   .sort()

@@ -11,6 +11,7 @@ import type { AppContext } from '../env'
 import { CONTACT_STATUSES } from '../../shared/types'
 import { readPaging } from '../../shared/pagination'
 import { parseContact } from '../../shared/schemas'
+import { bumpR2Ops } from '../limits'
 
 export const contacts = new Hono<AppContext>()
 
@@ -238,6 +239,10 @@ contacts.delete('/:id', async (c) => {
     db.prepare(`UPDATE deals SET contact_id = NULL WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId),
     db.prepare(`DELETE FROM contacts WHERE workspace_id = ? AND id = ?`).bind(workspaceId, contactId),
   ])
-  if (c.env.FILES && keys.results.length) await c.env.FILES.delete(keys.results.map((r) => r.key))
+  if (c.env.FILES && keys.results.length) {
+    await c.env.FILES.delete(keys.results.map((r) => r.key))
+    // Every deleted object is a Class A operation on the deployment's allowance.
+    await bumpR2Ops(db, workspaceId, 'r2_writes', keys.results.length)
+  }
   return privateJson(c, { ok: true })
 })

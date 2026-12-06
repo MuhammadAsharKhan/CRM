@@ -52,14 +52,23 @@ Cloudflare and Firebase free allowances, and the caps are enforced by the Worker
 | Emails sent | 100 per workspace per day (mailto drafts are unlimited) |
 | CSV import | 2,000 rows per import |
 | Webhooks | 5 per workspace |
+| R2 storage, whole deployment | 9 GB of the 10 GB free allowance |
+| R2 Class A operations (put, delete) | 800,000 a month of 1,000,000 free |
+| R2 Class B operations (read) | 8,000,000 a month of 10,000,000 free |
 
 A capped request answers `402 plan_limit` (capacity) or `429 plan_limit` (daily
-allowance) with `{ error, message, metric, limit, used, resetsAt }`, and the UI
-explains it as "Free plan limit reached — remove unused records or wait until
-reset." Daily meters reset at 00:00 UTC; `GET /api/usage` and Settings → Usage
-show them.
+or monthly allowance) with `{ error, message, metric, limit, used, resetsAt }`,
+and the UI explains it as "Free plan limit reached — remove unused records or
+wait until reset." Daily meters reset at 00:00 UTC and the R2 ones on the 1st;
+`GET /api/usage` and Settings → Usage show them.
 
-Counters are kept for seven days; the nightly cron deletes older rows in bounded batches.
+The R2 caps are deliberately account-wide and sit under the free numbers, because
+R2 bills per operation and per stored byte once those are passed: an upload or
+download that would cross them is refused with `429` and nothing is written. The
+counters live in `r2_ops`, one row per workspace and month.
+
+Counters are kept for seven days (R2 months for two); the nightly cron deletes
+older rows in bounded batches.
 
 The deployment also watches its own platform budget. Once a day's traffic passes
 90k requests, 90k D1 writes or the AI-Call estimate for 9.5k Neurons, expensive
@@ -202,6 +211,8 @@ Migrations are append-only: never edit one that has been applied anywhere.
 | `503 auth_not_configured` | `FIREBASE_PROJECT_ID` is unset or the `PUBLIC_JWK_CACHE_KV` binding is missing, so Google's keys cannot be cached. |
 | `401 unauthenticated` for a signed-in user | The browser is signed into a different Firebase project than the Worker verifies. `VITE_FIREBASE_PROJECT_ID` must equal `FIREBASE_PROJECT_ID`. |
 | `auth/unauthorized-domain` in the popup | Add the deployed host under Authentication → Settings → Authorized domains. |
+| "Sign-in is not available right now" | The Firebase project behind the build is unusable: the API key was revoked, the project is scheduled for deletion (`gcloud projects describe <id>` shows `DELETE_REQUESTED`), or Auth was never initialised. The page never prints the SDK's own error text; the browser console logs the code. |
+| "Could not reach the server" | `fetch` rejected before a response — offline, or the Worker is unreachable. Nothing was written. |
 | `503 service_busy` | The deployment reached 90% of a daily platform budget. Expensive work pauses until 00:00 UTC; reads and writes continue. |
 | `402`/`429 plan_limit` | The workspace hit a free-plan cap; the response names the metric, limit and reset time. |
 | `403 read_only_demo` | A write was attempted against `/api/demo/*`, which is read-only by design. |

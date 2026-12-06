@@ -13,6 +13,7 @@ import { readPaging } from '../../shared/pagination'
 import { parseDeal } from '../../shared/schemas'
 import { defaultPipelineId, resolvePipelineStage, stagesFor } from '../pipelines'
 import { CLOSED_STAGES, stopEnrollments } from '../sequences'
+import { bumpR2Ops } from '../limits'
 
 export const deals = new Hono<AppContext>()
 
@@ -512,6 +513,10 @@ deals.delete('/:id', async (c) => {
     db.prepare(`UPDATE tasks SET deal_id = NULL WHERE workspace_id = ? AND deal_id = ?`).bind(workspaceId, dealId),
     db.prepare(`DELETE FROM deals WHERE workspace_id = ? AND id = ?`).bind(workspaceId, dealId),
   ])
-  if (c.env.FILES && keys.results.length) await c.env.FILES.delete(keys.results.map((r) => r.key))
+  if (c.env.FILES && keys.results.length) {
+    await c.env.FILES.delete(keys.results.map((r) => r.key))
+    // Every deleted object is a Class A operation on the deployment's allowance.
+    await bumpR2Ops(db, workspaceId, 'r2_writes', keys.results.length)
+  }
   return privateJson(c, { ok: true })
 })

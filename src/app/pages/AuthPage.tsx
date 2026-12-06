@@ -41,8 +41,19 @@ function authErrorMessage(error: unknown): string {
       return 'That sign-in method is turned off in Firebase. Enable it under Authentication → Sign-in method.'
     case 'auth/network-request-failed':
       return 'The network request failed. Check your connection and try again.'
+    case 'auth/api-key-not-valid.-please-pass-a-valid-api-key.':
+    case 'auth/api-key-not-valid':
+    case 'auth/invalid-api-key':
+    case 'auth/configuration-not-found':
+    case 'auth/invalid-app-credential':
+      return 'Sign-in is not available right now. The site administrator needs to finish the Firebase setup for this deployment.'
+    case 'auth/internal-error':
+      return 'Sign-in hit an unexpected error. Try again in a moment.'
     default:
-      return error instanceof Error && error.message ? error.message : 'Sign-in failed. Try again.'
+      // The SDK's own text reads like a stack trace and names project internals,
+      // so it is logged for the console, never shown on the page.
+      console.warn('[auth] unhandled sign-in error', error)
+      return 'Sign-in failed. Check your connection and try again.'
   }
 }
 

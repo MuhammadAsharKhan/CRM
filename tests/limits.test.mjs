@@ -182,6 +182,67 @@ describe('free-plan limits', async () => {
     )
   })
 
+  test('R2 stops at the free allowance instead of billing for the overage', async () => {
+    const month = new Date().toISOString().slice(0, 7)
+    const setOps = h.db.sqlite.prepare(
+      `INSERT INTO r2_ops (workspace_id, period, metric, count) VALUES (?, ?, ?, ?)
+       ON CONFLICT(workspace_id, period, metric) DO UPDATE SET count = excluded.count`,
+    )
+    const contactId = (await h.request('/contacts', { method: 'POST', json: { firstName: 'R2', lastName: 'Cap' } })).body.contact.id
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+
+    // Class A: at the monthly cap an upload is refused and nothing is stored.
+    setOps.run(workspaceId, month, 'r2_writes', 800_000)
+    const refused = await h.upload('/files', { bytes: png, name: 'cap.png', type: 'image/png', fields: { contactId } })
+    assert.equal(refused.status, 429)
+    assert.equal(refused.body.error, 'plan_limit')
+    assert.equal(refused.body.metric, 'r2_writes')
+    assert.equal(refused.body.limit, 800_000)
+    assert.ok(refused.body.resetsAt > Date.now(), 'the reset is the first of next month')
+    assert.ok(Number(refused.headers.get('retry-after')) > 0)
+    assert.equal(h.one(`SELECT COUNT(*) AS n FROM files WHERE workspace_id = ?`, workspaceId).n, 0, 'a refused upload writes no row')
+
+    // One under the cap it goes through, and the operation is counted.
+    setOps.run(workspaceId, month, 'r2_writes', 799_999)
+    const saved = await h.upload('/files', { bytes: png, name: 'fits.png', type: 'image/png', fields: { contactId } })
+    assert.equal(saved.status, 201)
+    assert.equal(
+      h.one(`SELECT count FROM r2_ops WHERE workspace_id = ? AND period = ? AND metric = 'r2_writes'`, workspaceId, month).count,
+      800_000,
+      'the upload is the operation that fills the cap',
+    )
+
+    // Class B: reads have their own, larger allowance.
+    setOps.run(workspaceId, month, 'r2_reads', 8_000_000)
+    const download = await h.request(`/files/${saved.body.file.id}`)
+    assert.equal(download.status, 429)
+    assert.equal(download.body.metric, 'r2_reads')
+
+    setOps.run(workspaceId, month, 'r2_reads', 0)
+    const allowed = await h.request(`/files/${saved.body.file.id}`)
+    assert.equal(allowed.status, 200)
+    assert.equal(h.one(`SELECT count FROM r2_ops WHERE workspace_id = ? AND period = ? AND metric = 'r2_reads'`, workspaceId, month).count, 1)
+
+    // The 9 GB free storage ceiling is account-wide: another workspace's bytes
+    // count towards it, while this workspace is nowhere near its own 500 MB.
+    setOps.run(workspaceId, month, 'r2_writes', 0)
+    const t = Date.now()
+    h.db.sqlite.prepare(`INSERT INTO workspaces (id, name, created_at) VALUES ('ws-budget', 'Budget', ?)`).run(t)
+    h.db.sqlite
+      .prepare(
+        `INSERT INTO contacts (id, workspace_id, first_name, last_name, status, hue, last_activity_at, created_at, updated_at)
+         VALUES ('p-budget', 'ws-budget', 'Bud', 'Get', 'lead', 0, ?, ?, ?)`,
+      )
+      .run(t, t, t)
+    h.db.sqlite.prepare(`UPDATE contacts SET avatar_bytes = ? WHERE id = 'p-budget'`).run(9 * 1024 * 1024 * 1024)
+
+    const full = await h.upload('/files', { bytes: png, name: 'full.png', type: 'image/png', fields: { contactId } })
+    assert.equal(full.status, 429)
+    assert.equal(full.body.metric, 'r2_storage')
+    h.db.sqlite.prepare(`DELETE FROM contacts WHERE id = 'p-budget'`).run()
+    h.db.sqlite.prepare(`DELETE FROM workspaces WHERE id = 'ws-budget'`).run()
+  })
+
   test('a second workspace has its own counters', async () => {
     const other = userFixture()
     h.actAs(other)
