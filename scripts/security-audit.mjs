@@ -61,12 +61,30 @@ function severityOf(vuln) {
   return typeof affected === 'string' ? affected.toUpperCase() : 'UNKNOWN'
 }
 
+/**
+ * OSV is a public service and a CI runner's first connection can time out.
+ * Retrying a transport failure is not the same as ignoring a finding: after the
+ * last attempt the error is thrown and the job still fails.
+ */
+async function osvFetch(url, init, attempts = 3) {
+  let last
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await fetch(url, init)
+    } catch (error) {
+      last = error
+      if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 750 * attempt))
+    }
+  }
+  throw new Error(`OSV request failed after ${attempts} attempts (${url}): ${last?.message ?? last}`)
+}
+
 const packages = installedPackages()
 const unique = [...new Map(packages.map((p) => [`${p.name}@${p.version}`, p])).values()]
 console.log(`scanning ${unique.length} installed packages against OSV…`)
 
 const queries = unique.map((p) => ({ package: { name: p.name, ecosystem: 'npm' }, version: p.version }))
-const batch = await fetch(OSV_BATCH, {
+const batch = await osvFetch(OSV_BATCH, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify({ queries }),
@@ -82,7 +100,7 @@ console.log(`advisories matched: ${findings.length}`)
 
 const detailed = []
 for (const finding of findings) {
-  const response = await fetch(`${OSV_VULN}/${finding.id}`)
+  const response = await osvFetch(`${OSV_VULN}/${finding.id}`)
   const vuln = response.ok ? await response.json() : {}
   detailed.push({
     ...finding,
