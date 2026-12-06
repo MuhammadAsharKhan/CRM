@@ -308,3 +308,22 @@ Four product questions were left open by the design and are now settled:
 4. **Selection is page-local.** The contacts table and the deals list keep their selection in component state, clear it after a successful assign, and never persist it across navigation.
 
 **Consequences.** Step 6 reuses `/members` for the team page (adding emails and status behind `manage_members`), and the picker needs no new endpoint when invitations arrive.
+
+## D-019 — Counters in memory first, D1 only when a limit is crossed
+
+**Date:** 2026-12-06 · **Status:** accepted · **Prompt:** security review before deployment
+
+**Decision.** The unauthenticated limiters — failed sign-ins (10/min per address) and public lead forms (20/min per address) — no longer upsert `rate_limits` on every attempt. The count lives in the isolate; the first request of a window reads the shared row once (so an address blocked by another isolate, or before a restart, stays blocked) and the row is written once, when the window is first exceeded. The authenticated buckets keep their per-request increment but remember an exhausted window in the isolate, so retrying a `429` no longer writes either.
+
+**Options.**
+
+1. Keep the upsert per attempt (previous behaviour). Rejected: a bad token is an unauthenticated write trigger, so the limiter is itself the amplification vector it exists to stop.
+2. Drop D1 entirely and keep the counter only in memory. Rejected: an address blocked in one isolate would be unknown to the next, and nothing survives an isolate restart.
+3. Memory-first with one shared read per window and one write per blocked window (chosen). Writes fall from one per attempt to at most one per address per minute; reads add one indexed lookup per new address per window.
+4. Durable Object or KV counters. A new binding class the managed deployer does not support, or eventually-consistent reads that let parallel requests through.
+
+**Consequences.**
+- Enforcement is edge-local (per isolate), like Cloudflare's own rate limiting: a distributed flood is throttled in every isolate it reaches, and the persisted count lets the next isolate (or the next burst after a restart) pick up where the last one stopped.
+- The counter state hangs off the `DB` binding, so counters never leak between environments or test harnesses.
+- One refused sign-in or form post now costs no database write; blocked addresses still leave a row for operations to inspect.
+- `upsertUser` only writes when the verified profile actually changed, so authenticated polling no longer rewrites `users` on every request.

@@ -30,10 +30,16 @@ async function discardBody(c: Context<AppContext>): Promise<void> {
 /**
  * Every rejected sign-in is counted against the client address: ten failures a
  * minute, then 429. The counter is IP-keyed (no workspace exists yet), so a
- * guessing loop is throttled before it can touch a tenant's rows.
+ * guessing loop is throttled before it can touch a tenant's rows — and, because
+ * the count lives in isolate memory, a bad token costs no D1 write until the
+ * address is actually throttled.
  */
 async function refuseSignIn(c: Context<AppContext>, code: 'unauthenticated' | 'auth_not_configured', message: string) {
-  const limited = await consumeIp(c, 'auth_failure', AUTH_FAILURE_LIMIT.limit, AUTH_FAILURE_LIMIT.windowMs)
+  const limited = await consumeIp(c, {
+    bucket: 'auth_failure',
+    limit: AUTH_FAILURE_LIMIT.limit,
+    windowMs: AUTH_FAILURE_LIMIT.windowMs,
+  })
   if (limited) return limited
   return fail(c, code, message, 401)
 }

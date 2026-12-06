@@ -6,6 +6,7 @@ import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
 import { FREE_LIMITS, planLimit, recordCount } from '../limits'
 import { forbidUnless } from '../permissions'
+import { consumeIp } from '../security'
 import { defaultPipelineId, stagesFor } from '../pipelines'
 import { parseLeadForm } from '../../shared/schemas'
 import type { LeadForm, LeadFormField } from '../../shared/types'
@@ -153,20 +154,6 @@ export async function leadFormPage(c: Context<AppContext>): Promise<Response> {
   )
 }
 
-/** Fixed-window limiter keyed by IP inside the form's workspace. */
-async function limited(db: D1Database, workspaceId: string, ip: string): Promise<boolean> {
-  const windowStart = Math.floor(Date.now() / RATE_WINDOW_MS) * RATE_WINDOW_MS
-  const row = await db
-    .prepare(
-      `INSERT INTO rate_limits (workspace_id, user_id, bucket, window_start, count) VALUES (?, ?, 'form', ?, 1)
-       ON CONFLICT(workspace_id, user_id, bucket, window_start) DO UPDATE SET count = count + 1
-       RETURNING count`,
-    )
-    .bind(workspaceId, `ip:${ip}`, windowStart)
-    .first<{ count: number }>()
-  return Number(row?.count ?? 1) > RATE_LIMIT
-}
-
 async function readSubmission(c: Context<AppContext>) {
   const type = c.req.header('content-type') ?? ''
   if (type.includes('application/json')) {
@@ -194,12 +181,16 @@ publicForms.post('/:slug', async (c) => {
   const row = await formBySlug(db, c.req.param('slug') ?? '')
   if (!row || Number(row.active) !== 1) return fail(c, 'not_found', 'That form does not exist.', 404)
 
-  const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
-  if (await limited(db, row.workspace_id, ip)) {
-    const retryAfter = Math.max(1, Math.ceil((Math.floor(Date.now() / RATE_WINDOW_MS) * RATE_WINDOW_MS + RATE_WINDOW_MS - Date.now()) / 1000))
-    c.header('Retry-After', String(retryAfter))
-    return fail(c, 'rate_limited', 'Too many submissions. Try again in a minute.', 429)
-  }
+  // Counted in isolate memory, so a spam wave costs one row per window instead
+  // of one write per submission.
+  const limited = await consumeIp(c, {
+    workspaceId: row.workspace_id,
+    bucket: 'form',
+    limit: RATE_LIMIT,
+    windowMs: RATE_WINDOW_MS,
+    noun: 'submissions',
+  })
+  if (limited) return limited
 
   const body = await readSubmission(c)
   // A bot fills every input it finds, including the hidden one. Answer 200 so it

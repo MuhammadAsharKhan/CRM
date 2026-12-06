@@ -79,12 +79,17 @@ test('ten failed sign-ins from one address are 401 and the eleventh is 429 with 
   const h = await createHarness()
   const ip = freshIp()
   const bad = { authorization: 'Bearer not-a-jwt', 'x-forwarded-for': ip }
+  const rows = () =>
+    h.db.sqlite.prepare(`SELECT count FROM rate_limits WHERE workspace_id = 'public' AND bucket = 'auth_failure' AND user_id = ?`).all(`ip:${ip}`)
 
   for (let attempt = 1; attempt <= 10; attempt += 1) {
     const response = await h.request('/me', { headers: bad })
     assert.equal(response.status, 401, `attempt ${attempt}`)
     assert.equal(response.body.error, 'unauthenticated')
   }
+  // The whole point: a rejected sign-in is counted in isolate memory, so a
+  // guessing loop does not turn each bad token into a database write.
+  assert.equal(rows().length, 0, 'ten failed sign-ins write no rate-limit row')
 
   const throttled = await h.request('/me', { headers: bad })
   assert.equal(throttled.status, 429, 'the eleventh failure is throttled')
@@ -92,9 +97,37 @@ test('ten failed sign-ins from one address are 401 and the eleventh is 429 with 
   const retryAfter = Number(throttled.headers.get('retry-after'))
   assert.ok(retryAfter > 0 && retryAfter <= 60, `Retry-After should be a positive number of seconds, got ${retryAfter}`)
 
+  // Crossing the limit persists one row, carrying the count for other isolates
+  // and the record; further refused attempts reuse it instead of writing again.
+  const persisted = rows()
+  assert.equal(persisted.length, 1, 'the throttle persists exactly one row')
+  assert.equal(persisted[0].count, 11)
+  for (let i = 0; i < 3; i += 1) assert.equal((await h.request('/me', { headers: bad })).status, 429)
+  assert.deepEqual(rows(), persisted, 'a refused retry does not write to D1')
+
   // Another address is unaffected: the bucket is per IP.
   const other = await h.request('/me', { headers: { authorization: 'Bearer not-a-jwt', 'x-forwarded-for': freshIp() } })
   assert.equal(other.status, 401)
+})
+
+test('a request whose profile has not changed does not rewrite the user row', async () => {
+  const h = await createHarness()
+  const person = { uid: 'steady-user', email: 'steady@example.test', name: 'Steady' }
+  h.actAs(person)
+  assert.equal((await h.request('/me', { headers: { 'x-forwarded-for': freshIp() } })).status, 200)
+
+  // Pretend the synced row is old. An unchanged token must leave it untouched,
+  // so a polling tab does not write the users table on every request.
+  h.db.sqlite.prepare('UPDATE users SET updated_at = 1 WHERE id = ?').run(person.uid)
+  assert.equal((await h.request('/me', { headers: { 'x-forwarded-for': freshIp() } })).status, 200)
+  assert.equal(h.one('SELECT updated_at FROM users WHERE id = ?', person.uid).updated_at, 1)
+
+  // A genuine profile change still comes through.
+  h.actAs({ ...person, name: 'Steady Renamed' })
+  assert.equal((await h.request('/me', { headers: { 'x-forwarded-for': freshIp() } })).status, 200)
+  const row = h.one('SELECT name, updated_at FROM users WHERE id = ?', person.uid)
+  assert.equal(row.name, 'Steady Renamed')
+  assert.ok(row.updated_at > 1, 'a changed profile is written')
 })
 
 test('a well-formed token from a different project cannot ride on a previous session', async () => {

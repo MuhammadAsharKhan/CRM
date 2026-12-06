@@ -46,9 +46,13 @@ function personalName(identity: Identity): string {
 }
 
 /**
- * Keeps the `users` row in step with the verified token on every request, so a
- * profile rename in Firebase shows up in members, assignment and attribution
- * without a second sign-in. Never touches status or roles.
+ * Keeps the `users` row in step with the verified token, so a profile rename in
+ * Firebase shows up in members, assignment and attribution without a second
+ * sign-in. Never touches status or roles.
+ *
+ * The update only fires when a field actually differs: an authenticated request
+ * that carries the same profile must not cost a row write (a polling tab would
+ * otherwise write the `users` table on every request).
  */
 export async function upsertUser(db: D1Database, identity: Identity): Promise<void> {
   const t = now()
@@ -60,7 +64,10 @@ export async function upsertUser(db: D1Database, identity: Identity): Promise<vo
          email = COALESCE(excluded.email, users.email),
          name = COALESCE(excluded.name, users.name),
          picture = COALESCE(excluded.picture, users.picture),
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       WHERE COALESCE(excluded.email, users.email) IS NOT users.email
+          OR COALESCE(excluded.name, users.name) IS NOT users.name
+          OR COALESCE(excluded.picture, users.picture) IS NOT users.picture`,
     )
     .bind(identity.userId, identity.email, identity.name, identity.picture, t, t)
     .run()

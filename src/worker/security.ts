@@ -74,10 +74,54 @@ export const LIMITS: Record<RateBucket, { limit: number; windowMs: number }> = {
 }
 
 /**
- * D1-backed fixed-window limiter: one upsert per request, works on Workers
- * without Durable Objects or KV. The counter and its read are the same
- * statement (`RETURNING`), so parallel requests cannot all pass. The window is
- * per user inside the resolved workspace.
+ * Isolate-local state behind the limiters.
+ *
+ * Counters live in memory first, because a limiter that writes on every
+ * request is itself an amplification vector: a stranger with a bad token (or a
+ * bot posting a public form) could turn each refused request into a D1 write on
+ * our bill. D1 is only touched once a window is exhausted.
+ *
+ * The state hangs off the `DB` binding, which is a stable handle for the life of
+ * an isolate. That keeps environments — and test harnesses sharing this module
+ * — from ever sharing counters.
+ */
+interface LocalState {
+  /** `<workspace>|<bucket>|ip:<addr>` → the window this isolate is counting. */
+  windows: Map<string, { windowStart: number; count: number; flushed: boolean }>
+  /** `<workspace>|<user>|<bucket>` → the instant this window's limit frees up. */
+  blocked: Map<string, number>
+}
+
+const localStates = new WeakMap<object, LocalState>()
+/** Above this many live entries, expired ones are swept. */
+const LOCAL_CAP = 20_000
+
+function localStateFor(db: object): LocalState {
+  let state = localStates.get(db)
+  if (!state) {
+    state = { windows: new Map(), blocked: new Map() }
+    localStates.set(db, state)
+  }
+  return state
+}
+
+function pruneLocal(state: LocalState, nowMs: number) {
+  if (state.windows.size > LOCAL_CAP) {
+    for (const [key, entry] of state.windows) if (entry.windowStart + 120_000 < nowMs) state.windows.delete(key)
+  }
+  if (state.blocked.size > LOCAL_CAP) {
+    for (const [key, until] of state.blocked) if (until <= nowMs) state.blocked.delete(key)
+  }
+}
+
+/**
+ * D1-backed fixed-window limiter for authenticated requests: one upsert per
+ * allowed request, works on Workers without Durable Objects or KV. The counter
+ * and its read are the same statement (`RETURNING`), so parallel requests cannot
+ * all pass. The window is per user inside the resolved workspace.
+ *
+ * Once a window is exhausted the refusal is remembered in the isolate, so
+ * retrying a 429 does not write to D1 either.
  */
 export async function consume(c: Context<AppContext>, bucket: RateBucket) {
   const db = c.get('db')
@@ -86,6 +130,20 @@ export async function consume(c: Context<AppContext>, bucket: RateBucket) {
   const { limit, windowMs } = LIMITS[bucket]
   const nowMs = Date.now()
   const windowStart = Math.floor(nowMs / windowMs) * windowMs
+  const resetSeconds = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000))
+  const state = localStateFor(db)
+  pruneLocal(state, nowMs)
+
+  const key = `${workspaceId}|${userId}|${bucket}`
+  const blockedUntil = state.blocked.get(key) ?? 0
+  if (blockedUntil > nowMs) {
+    const wait = Math.max(1, Math.ceil((blockedUntil - nowMs) / 1000))
+    c.header('X-RateLimit-Limit', String(limit))
+    c.header('X-RateLimit-Remaining', '0')
+    c.header('X-RateLimit-Reset', String(wait))
+    c.header('Retry-After', String(wait))
+    return fail(c, 'rate_limited', `Too many requests. Try again in ${wait}s.`, 429, undefined)
+  }
 
   const row = await db
     .prepare(
@@ -97,12 +155,12 @@ export async function consume(c: Context<AppContext>, bucket: RateBucket) {
     .first<{ count: number }>()
 
   const count = Number(row?.count ?? 1)
-  const resetSeconds = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000))
   c.header('X-RateLimit-Limit', String(limit))
   c.header('X-RateLimit-Remaining', String(Math.max(0, limit - count)))
   c.header('X-RateLimit-Reset', String(resetSeconds))
 
   if (count > limit) {
+    state.blocked.set(key, windowStart + windowMs)
     c.header('Retry-After', String(resetSeconds))
     return fail(c, 'rate_limited', `Too many requests. Try again in ${resetSeconds}s.`, 429, undefined)
   }
@@ -126,38 +184,84 @@ export function clientIp(request: Request): string {
   return forwarded || 'unknown'
 }
 
+export interface IpLimitOptions {
+  /** Counter namespace: `auth_failure` for sign-ins, `form` for lead forms. */
+  bucket: string
+  /** Owner of the persisted counter; `public` when no workspace exists yet. */
+  workspaceId?: string
+  limit: number
+  windowMs: number
+  /** What was attempted too often, used in the 429 message. */
+  noun?: string
+}
+
 /**
- * Fixed-window limit for a route that has no workspace yet: public form
- * submissions, and failed sign-in attempts. The key is the IP alone (stored in
- * the `public` rate bucket namespace), so ten rapid 401s from one address stop
- * password guessing without touching any tenant's counters.
+ * Fixed-window limit for a request that has no trustworthy caller yet: failed
+ * sign-in attempts and public form submissions. The key is the client address.
+ *
+ * Counting happens in isolate memory. The first request of a window reads the
+ * shared row once (so an address blocked by another isolate — or before a
+ * restart — stays blocked) and a row is written once, when the window is first
+ * exceeded. A rejected attempt therefore costs no database write: ten 401s write
+ * nothing, and the eleventh writes one row and keeps being refused from memory.
  */
-export async function consumeIp(
-  c: Context<AppContext>,
-  scope: string,
-  limit: number,
-  windowMs: number,
-): Promise<Response | null> {
+export async function consumeIp(c: Context<AppContext>, options: IpLimitOptions): Promise<Response | null> {
   const db = c.get('db')
   if (!db) return null
+  const { bucket, limit, windowMs, workspaceId = 'public', noun = 'attempts' } = options
   const ip = clientIp(c.req.raw)
   const nowMs = Date.now()
   const windowStart = Math.floor(nowMs / windowMs) * windowMs
-  const row = await db
-    .prepare(
-      `INSERT INTO rate_limits (workspace_id, user_id, bucket, window_start, count) VALUES ('public', ?, ?, ?, 1)
-       ON CONFLICT(workspace_id, user_id, bucket, window_start) DO UPDATE SET count = count + 1
-       RETURNING count`,
-    )
-    .bind(`ip:${ip}`, scope, windowStart)
-    .first<{ count: number }>()
-  const count = Number(row?.count ?? 1)
   const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000))
+  const state = localStateFor(db)
+  pruneLocal(state, nowMs)
+
+  const key = `${workspaceId}|${bucket}|ip:${ip}`
+  let entry = state.windows.get(key)
+  if (entry && entry.windowStart !== windowStart) entry = undefined
+
+  if (!entry) {
+    // One shared read per address per window. Another isolate may already have
+    // blocked it, and the persisted count carries on after a restart instead of
+    // resetting to zero. A read is cheap; the write it replaces was not.
+    const row = await db
+      .prepare(
+        `SELECT count FROM rate_limits WHERE workspace_id = ? AND user_id = ? AND bucket = ? AND window_start = ?`,
+      )
+      .bind(workspaceId, `ip:${ip}`, bucket, windowStart)
+      .first<{ count: number }>()
+    entry = { windowStart, count: Number(row?.count ?? 0), flushed: false }
+  }
+
+  entry.count += 1
+  state.windows.set(key, entry)
+
   c.header('X-RateLimit-Limit', String(limit))
-  c.header('X-RateLimit-Remaining', String(Math.max(0, limit - count)))
-  if (count <= limit) return null
+  c.header('X-RateLimit-Remaining', String(Math.max(0, limit - entry.count)))
+  if (entry.count <= limit) return null
+
+  // Persist once per window, not once per attempt. `MAX` keeps a concurrent
+  // isolate's higher count instead of lowering it.
+  if (!entry.flushed) {
+    entry.flushed = true
+    await db
+      .prepare(
+        `INSERT INTO rate_limits (workspace_id, user_id, bucket, window_start, count) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, user_id, bucket, window_start) DO UPDATE SET count = MAX(count, excluded.count)`,
+      )
+      .bind(workspaceId, `ip:${ip}`, bucket, windowStart, entry.count)
+      .run()
+    // Expired windows are otherwise never retried, so they would linger forever.
+    // Indexed by (workspace_id, bucket, window_start) and run once per blocked
+    // window per address.
+    await db
+      .prepare(`DELETE FROM rate_limits WHERE workspace_id = ? AND bucket = ? AND window_start < ?`)
+      .bind(workspaceId, bucket, windowStart - windowMs * 5)
+      .run()
+  }
+
   c.header('Retry-After', String(retryAfter))
-  return fail(c, 'rate_limited', `Too many attempts. Try again in ${retryAfter}s.`, 429)
+  return fail(c, 'rate_limited', `Too many ${noun}. Try again in ${retryAfter}s.`, 429)
 }
 
 /** 10 failed authentications a minute per IP, then 429 until the window turns. */

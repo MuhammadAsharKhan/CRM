@@ -114,6 +114,13 @@ test('rate limits: mutate, search, overview and upload each stop at their limit 
   assert.equal(overview.headers.get('x-ratelimit-limit'), '60')
   assert.ok(Number(overview.headers.get('retry-after')) > 0)
 
+  // Retrying the refusal must not keep bumping the D1 counter.
+  for (let i = 0; i < 3; i += 1) assert.equal((await h.request('/overview', { headers: { 'x-forwarded-for': IP } })).status, 429)
+  const overviewCount = h.db.sqlite
+    .prepare(`SELECT count FROM rate_limits WHERE workspace_id = ? AND bucket = 'overview'`)
+    .get(me.workspace.id).count
+  assert.equal(overviewCount, 61, 'refused retries are answered from memory, not counted again')
+
   // search: 120/min
   for (let i = 1; i <= 120; i += 1) assert.equal((await h.request('/search?q=a')).status, 200, `search ${i}`)
   const search = await h.request('/search?q=a')
@@ -153,14 +160,15 @@ test('rate limits: mutate, search, overview and upload each stop at their limit 
   }
 })
 
-test('public form submissions are limited to 20 a minute per address, keyed outside any workspace', async () => {
+test('public form submissions are limited to 20 a minute per client address', async () => {
   const h = await createHarness()
   const owner = { uid: 'forms-owner', email: 'forms@example.test', name: 'Forms' }
   h.actAs(owner)
-  await h.me()
+  const me = await h.me()
   const form = await h.request('/lead-forms', { method: 'POST', json: { name: 'Public form' } })
   assert.equal(form.status, 201)
   const slug = form.body.form.slug
+  const formRows = () => h.db.sqlite.prepare(`SELECT workspace_id, user_id, count FROM rate_limits WHERE bucket = 'form'`).all()
 
   for (let i = 1; i <= 20; i += 1) {
     const response = await h.request(`/public/forms/${slug}`, {
@@ -181,6 +189,18 @@ test('public form submissions are limited to 20 a minute per address, keyed outs
   assert.equal(blocked.body.error, 'rate_limited')
   assert.ok(Number(blocked.headers.get('retry-after')) > 0)
 
+  // Submissions under the limit are counted in memory; only crossing it writes.
+  const stored = formRows()
+  assert.equal(stored.length, 1, 'a throttled window persists exactly one row')
+  assert.equal(stored[0].count, 21)
+  assert.equal(stored[0].workspace_id, me.workspace.id)
+  assert.match(stored[0].user_id, /^ip:/, 'the public form key is the address, not a user id')
+  assert.equal(
+    (await h.request(`/public/forms/${slug}`, { method: 'POST', token: null, headers: { 'x-forwarded-for': IP }, json: { name: 'Lead 22' } })).status,
+    429,
+  )
+  assert.deepEqual(formRows(), stored, 'a refused submission does not write to D1')
+
   // A different address is unaffected.
   const other = await h.request(`/public/forms/${slug}`, {
     method: 'POST',
@@ -189,8 +209,4 @@ test('public form submissions are limited to 20 a minute per address, keyed outs
     json: { name: 'Other Lead', email: 'other@example.test' },
   })
   assert.equal(other.status, 200)
-
-  const stored = h.db.sqlite.prepare(`SELECT workspace_id, user_id, bucket FROM rate_limits WHERE bucket = 'form'`).all()
-  assert.ok(stored.length > 0)
-  for (const row of stored) assert.match(row.user_id, /^ip:/, 'the public form key is the address, not a user id')
 })
