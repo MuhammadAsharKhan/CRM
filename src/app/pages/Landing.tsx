@@ -264,14 +264,14 @@ function Hero() {
         <div className="mt-7 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
           <Link
             to="/auth?mode=signup"
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-control bg-fg px-5 text-[14.5px] font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] transition-colors hover:bg-[#26262c] sm:w-auto"
+            className="inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-control bg-fg px-5 text-[14.5px] font-medium text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] transition-colors hover:bg-[#26262c] sm:w-auto"
           >
             Create free account
-            <ArrowRight className="size-4" aria-hidden />
+            <ArrowRight className="size-4 shrink-0" aria-hidden />
           </Link>
           <Link
             to="/demo"
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-control border border-line-strong bg-surface px-5 text-[14.5px] font-medium text-fg shadow-card transition-colors hover:bg-surface-2 sm:w-auto"
+            className="inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-control border border-line-strong bg-surface px-5 text-[14.5px] font-medium text-fg shadow-card transition-colors hover:bg-surface-2 sm:w-auto"
           >
             <PlayCircle className="size-4 text-accent" aria-hidden />
             Explore the live demo
@@ -445,17 +445,19 @@ function DemoBand() {
               everything; nothing you click can change it. Sign up when you want your own.
             </p>
           </div>
-          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap">
+            {/* A fixed height plus a narrow column would wrap the label inside its
+                own box, so these never wrap and never shrink. */}
             <Link
               to="/demo"
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-control bg-fg px-4 text-[14px] font-medium text-white transition-colors hover:bg-[#26262c]"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-control bg-fg px-4 text-[14px] font-medium text-white transition-colors hover:bg-[#26262c]"
             >
-              <Handshake className="size-4" aria-hidden />
+              <Handshake className="size-4 shrink-0" aria-hidden />
               Explore live demo
             </Link>
             <Link
               to="/auth?mode=signup"
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-[14px] font-medium transition-colors hover:bg-surface-2"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-control border border-line-strong bg-surface px-4 text-[14px] font-medium transition-colors hover:bg-surface-2"
             >
               Start free
             </Link>
