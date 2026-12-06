@@ -16,26 +16,38 @@ export const securityHeaders: MiddlewareHandler<AppContext> = async (c, next) =>
   const headers = new Headers(c.res.headers)
   const dev = Boolean(import.meta.env?.DEV)
   const scriptSrc = dev ? "'self' 'unsafe-inline'" : "'self'"
+  // Firebase Authentication is the one third party the browser talks to: the
+  // Identity Toolkit hosts sign-in and Google's avatar photos come from
+  // googleusercontent. Everything else stays first-party.
+  const firebaseConnect = 'https://identitytoolkit.googleapis.com https://securetoken.googleapis.com'
+  const emulator = dev ? ' http://127.0.0.1:9099 http://localhost:9099' : ''
+  const embeddable = new URL(c.req.url).pathname.startsWith('/f/')
   const csp = [
     "default-src 'self'",
-    `script-src ${scriptSrc}`,
+    `script-src ${scriptSrc} https://apis.google.com`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https://*.googleusercontent.com",
     "font-src 'self'",
-    "connect-src 'self'",
+    `connect-src 'self' ${firebaseConnect} https://www.googleapis.com${emulator}`,
     "media-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'none'",
+    "frame-src https://accounts.google.com https://apis.google.com",
+    // A public lead form is meant to be embedded on a customer's site; every
+    // other page refuses framing outright.
+    embeddable ? "frame-ancestors *" : "frame-ancestors 'none'",
   ].join('; ')
 
   headers.set('Content-Security-Policy', csp)
   headers.set('X-Content-Type-Options', 'nosniff')
-  headers.set('X-Frame-Options', 'DENY')
+  if (embeddable) headers.delete('X-Frame-Options')
+  else headers.set('X-Frame-Options', 'DENY')
   headers.set('Referrer-Policy', 'no-referrer')
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()')
-  headers.set('Cross-Origin-Opener-Policy', 'same-origin')
+  // `same-origin-allow-popups` keeps `window.open` usable for the Google sign-in
+  // popup; plain `same-origin` severs the opener and the SDK never sees the result.
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
   headers.set('Cross-Origin-Resource-Policy', 'same-origin')
   // Only meaningful over HTTPS; harmless locally and avoids a mixed-signal header.
   if (new URL(c.req.url).protocol === 'https:') {
@@ -63,22 +75,24 @@ const LIMITS: Record<RateBucket, { limit: number; windowMs: number }> = {
 /**
  * D1-backed fixed-window limiter: one upsert per request, works on Workers
  * without Durable Objects or KV. The counter and its read are the same
- * statement (`RETURNING`), so parallel requests cannot all pass.
+ * statement (`RETURNING`), so parallel requests cannot all pass. The window is
+ * per user inside the resolved workspace.
  */
 export async function consume(c: Context<AppContext>, bucket: RateBucket) {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
+  const userId = c.get('identity').userId
   const { limit, windowMs } = LIMITS[bucket]
   const nowMs = Date.now()
   const windowStart = Math.floor(nowMs / windowMs) * windowMs
 
   const row = await db
     .prepare(
-      `INSERT INTO rate_limits (owner_sub, bucket, window_start, count) VALUES (?, ?, ?, 1)
-       ON CONFLICT(owner_sub, bucket, window_start) DO UPDATE SET count = count + 1
+      `INSERT INTO rate_limits (workspace_id, user_id, bucket, window_start, count) VALUES (?, ?, ?, ?, 1)
+       ON CONFLICT(workspace_id, user_id, bucket, window_start) DO UPDATE SET count = count + 1
        RETURNING count`,
     )
-    .bind(owner, bucket, windowStart)
+    .bind(workspaceId, userId, bucket, windowStart)
     .first<{ count: number }>()
 
   const count = Number(row?.count ?? 1)
@@ -92,7 +106,7 @@ export async function consume(c: Context<AppContext>, bucket: RateBucket) {
     return fail(c, 'rate_limited', `Too many requests. Try again in ${resetSeconds}s.`, 429, undefined)
   }
 
-  // Best-effort cleanup of expired windows (cheap thanks to rate_limits_window).
+  // Best-effort cleanup of expired windows (cheap thanks to rate_limits_ws).
   if (count === 1) {
     await db.prepare(`DELETE FROM rate_limits WHERE window_start < ?`).bind(windowStart - windowMs * 5).run()
   }

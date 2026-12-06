@@ -7,6 +7,12 @@ export interface Env {
   // Optional so the app can explain what is missing instead of crashing.
   DB?: D1Database
   FILES?: R2Bucket
+  /** Firebase project the ID tokens must belong to. */
+  FIREBASE_PROJECT_ID?: string
+  /** KV cache for Google's public signing keys; required outside the emulator. */
+  FIREBASE_PUBLIC_JWK_CACHE_KV?: KVNamespace
+  /** Set only for local development against the Firebase Auth emulator. */
+  FIREBASE_AUTH_EMULATOR_HOST?: string
   /** Stable identity for this deployment, used in logs and `/api/health`. */
   INSTANCE_ID?: string
   /** Optional JSON POST endpoint that receives error reports. */
@@ -14,7 +20,7 @@ export interface Env {
 }
 
 export type Variables = {
-  /** The signed-in person, resolved by the identity provider. */
+  /** The signed-in person, verified from a Firebase ID token. */
   identity: Identity
   /** The same person in the legacy `sub` shape the UI already consumes. */
   user: WorkspaceUser

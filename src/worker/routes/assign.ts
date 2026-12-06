@@ -40,13 +40,12 @@ export async function bulkAssign(c: Context<AppContext>, table: AssignTable) {
   if (deniedAssignee) return deniedAssignee
 
   const db = c.get('db')
-  const owner = c.get('user').sub
   const workspaceId = c.get('workspace').id
   const placeholders = ids.map(() => '?').join(', ')
 
   const rows = await db
-    .prepare(`SELECT created_by, assignee_id FROM ${table} WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`)
-    .bind(owner, workspaceId, ...ids)
+    .prepare(`SELECT created_by, assignee_id FROM ${table} WHERE workspace_id = ? AND id IN (${placeholders})`)
+    .bind(workspaceId, ...ids)
     .all<{ created_by: string | null; assignee_id: string | null }>()
   for (const row of rows.results) {
     const recordDenied = forbidRecord(c, 'update', row)
@@ -58,9 +57,9 @@ export async function bulkAssign(c: Context<AppContext>, table: AssignTable) {
   await db
     .prepare(
       `UPDATE ${table} SET assignee_id = ?, updated_by = ?, updated_at = ?${bumpVersion}
-       WHERE owner_sub = ? AND workspace_id = ? AND id IN (${placeholders})`,
+       WHERE workspace_id = ? AND id IN (${placeholders})`,
     )
-    .bind(assigneeId, c.get('identity').userId, now(), owner, workspaceId, ...ids)
+    .bind(assigneeId, c.get('identity').userId, now(), workspaceId, ...ids)
     .run()
 
   return privateJson(c, { ok: true, updated: rows.results.length })

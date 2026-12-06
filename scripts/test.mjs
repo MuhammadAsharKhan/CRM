@@ -12,7 +12,7 @@
  * (schemas and migrations only).
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, openSync, readdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,6 +34,22 @@ if (migrate.status !== 0) {
 }
 
 mkdirSync(join(root, '.tmp'), { recursive: true })
+
+// The Worker verifies real Firebase ID tokens. Tests mint unsigned emulator
+// tokens (the same claims, no signature), so the dev server must be told it is
+// talking to the Auth emulator. `.dev.vars` is Cloudflare's local-only env file;
+// a developer's own copy is backed up and restored on exit.
+const devVarsPath = join(root, '.dev.vars')
+const devVarsBackup = join(root, '.tmp', 'dev.vars.backup')
+const hadDevVars = existsSync(devVarsPath)
+if (hadDevVars) copyFileSync(devVarsPath, devVarsBackup)
+writeFileSync(devVarsPath, 'FIREBASE_PROJECT_ID=crm-test-project\nFIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099\n')
+
+function restoreDevVars() {
+  if (hadDevVars) copyFileSync(devVarsBackup, devVarsPath)
+  else rmSync(devVarsPath, { force: true })
+}
+
 const logPath = join(root, '.tmp', 'test-server.log')
 const log = openSync(logPath, 'a')
 
@@ -57,9 +73,13 @@ function stopServer() {
   }
 }
 
-process.on('exit', stopServer)
+process.on('exit', () => {
+  stopServer()
+  restoreDevVars()
+})
 process.on('SIGINT', () => {
   stopServer()
+  restoreDevVars()
   process.exit(130)
 })
 
@@ -94,5 +114,6 @@ const tests = run(process.execPath, ['--test', '--test-concurrency=1', ...files]
   CRM_URL: BASE,
 })
 stopServer()
+restoreDevVars()
 console.log(tests.status === 0 ? '✔ all tests passed' : `✖ tests failed (exit ${tests.status})`)
 process.exit(tests.status ?? 1)

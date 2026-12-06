@@ -1,22 +1,28 @@
 import { Hono } from 'hono'
 
-import { requireUser } from './auth'
+import { requireAuth } from './auth'
 import { requireDb } from './db'
-import type { AppContext } from './env'
+import type { AppContext, Env } from './env'
 import { fail } from './http'
 import { healthSnapshot, reportError, requestContext } from './observability'
 import { activities } from './routes/activities'
 import { companies } from './routes/companies'
 import { contacts } from './routes/contacts'
+import { customFields } from './routes/custom-fields'
+import { data } from './routes/data'
 import { deals } from './routes/deals'
+import { demo, resetDemoWorkspace } from './routes/demo'
+import { duplicates } from './routes/duplicates'
 import { files } from './routes/files'
+import { leadFormPage, leadForms, publicForms } from './routes/forms'
+import { acceptInvitation, invitations, publicInvitations } from './routes/invitations'
 import { members } from './routes/members'
+import { pipelines } from './routes/pipelines'
 import { tasks } from './routes/tasks'
 import { telemetry } from './routes/telemetry'
 import { workspace } from './routes/workspace'
 import { requirePermission } from './permissions'
 import { rateLimit, securityHeaders } from './security'
-import { requireWorkspace } from './tenancy'
 
 const app = new Hono<AppContext>()
 
@@ -31,10 +37,28 @@ app.get('/api/health', async (c) => {
   return c.json(await healthSnapshot(c))
 })
 
+// Public: the invitee has not signed in yet, so this route deliberately sits in
+// front of the authenticated API. It exposes only the workspace name and the
+// inviter's name — never members, data or the token hash.
+app.route('/api/invitations', publicInvitations)
+// Accepting needs a verified identity but no role in the target workspace, so it
+// sits in front of the permission-guarded group.
+app.route('/api/invitations', acceptInvitation)
+
+// Public: the read-only demo. It resolves its own fixed workspace and refuses
+// every mutation, so a visitor can explore before creating an account.
+app.route('/api/demo', demo)
+
+// Public: a web-to-lead form. The slug names the workspace, and the handler
+// writes a contact (and optionally a deal) inside it.
+app.route('/api/public/forms', publicForms)
+app.get('/f/:slug', leadFormPage)
+
 const api = new Hono<AppContext>()
-// Identity → schema → workspace → permission. Everything below runs inside a
-// resolved workspace with a role the matrix has already checked.
-api.use('*', requireUser, requireDb, requireWorkspace, requirePermission, rateLimit)
+// Schema → identity (verified Firebase token) → workspace → permission.
+// Everything below runs inside a resolved workspace with a role the matrix has
+// already checked; no route reads a workspace or user id from the client.
+api.use('*', requireDb, requireAuth, requirePermission, rateLimit)
 api.route('/', workspace)
 api.route('/contacts', contacts)
 api.route('/companies', companies)
@@ -43,6 +67,14 @@ api.route('/tasks', tasks)
 api.route('/activities', activities)
 api.route('/files', files)
 api.route('/members', members)
+api.route('/invitations', invitations)
+api.route('/custom-fields', customFields)
+api.route('/pipelines', pipelines)
+api.route('/lead-forms', leadForms)
+// Import/export and duplicate detection both live at the API root: their paths
+// already carry the entity (/import/contacts, /export/deals.csv, /merge).
+api.route('/', data)
+api.route('/', duplicates)
 api.route('/client-errors', telemetry)
 app.route('/api', api)
 
@@ -63,4 +95,11 @@ app.notFound((c) =>
     : c.env.ASSETS.fetch(c.req.raw),
 )
 
-export default app
+// Scheduled handler for `triggers.crons` in wrangler.jsonc: the demo workspace is
+// cleared and re-seeded nightly so no visitor can leave anything behind.
+export default {
+  fetch: app.fetch,
+  scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
+    ctx.waitUntil(resetDemoWorkspace(env))
+  },
+}

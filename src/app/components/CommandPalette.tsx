@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router'
 import { useSearch } from '../lib/api'
 import { cx } from '../lib/cx'
 import { moneyCompact } from '../lib/format'
+import { useHref } from '../lib/nav'
 import { Avatar, CompanyMark } from './ui'
 
 type Item = { key: string; label: string; detail?: string; to: string; icon: React.ReactNode }
@@ -14,6 +15,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [q, setQ] = useState('')
   const [active, setActive] = useState(0)
   const navigate = useNavigate()
+  const href = useHref()
   const { data } = useSearch(q)
 
   useEffect(() => {
@@ -65,7 +67,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   function go(item: Item) {
     onClose()
-    navigate(item.to)
+    navigate(href(item.to))
   }
 
   return (
@@ -129,7 +131,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                     type="button"
                     onClick={() => {
                       onClose()
-                      navigate(`/search?q=${encodeURIComponent(q)}&type=${type}`)
+                      navigate(href(`/search?q=${encodeURIComponent(q)}&type=${type}`))
                     }}
                     className="h-8 rounded-tile px-2 text-[12px] font-medium capitalize text-muted transition-colors hover:bg-surface-2 hover:text-fg"
                   >

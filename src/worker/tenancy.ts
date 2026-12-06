@@ -1,10 +1,7 @@
-import type { MiddlewareHandler } from 'hono'
-
-import type { AppContext } from './env'
-import { fail } from './http'
 import { now } from './db'
 import type { Identity } from './identity'
 import { seedWorkspace } from './seed'
+import { runtimeTimeZone } from './time'
 import type { Role } from '../shared/types'
 
 /** The workspace a request runs in, resolved server-side. Never from a header. */
@@ -13,6 +10,12 @@ export interface WorkspaceRef {
   name: string
   role: Role
   seededAt: number | null
+  /** IANA zone the workspace's calendar uses for month boundaries. */
+  timezone: string
+  /** Null until the person finished onboarding; drives the /onboarding redirect. */
+  onboardedAt: number | null
+  /** True for the public demo workspace, which refuses every write. */
+  demoMode: boolean
 }
 
 export class AccessRevokedError extends Error {
@@ -35,10 +38,16 @@ export function workspaceIdFor(userId: string): string {
 
 function personalName(identity: Identity): string {
   const first = identity.name?.trim().split(/\s+/)[0]
-  return `${first || 'Your'}'s workspace`
+  if (first) return `${first}'s workspace`
+  const local = identity.email?.split('@')[0]?.trim()
+  return local ? `${local}'s workspace` : 'Your workspace'
 }
 
-/** Keeps the `users` row in step with the provider without touching roles. */
+/**
+ * Keeps the `users` row in step with the verified token on every request, so a
+ * profile rename in Firebase shows up in members, assignment and attribution
+ * without a second sign-in. Never touches status or roles.
+ */
 export async function upsertUser(db: D1Database, identity: Identity): Promise<void> {
   const t = now()
   await db
@@ -61,45 +70,51 @@ export async function isDeactivated(db: D1Database, userId: string): Promise<boo
 }
 
 /**
- * Gives a person a workspace of their own on first use: user row, workspace,
- * owner membership and the legacy `workspaces` row (the current build still
- * reads it), then sample data — all written with `workspace_id` so no seeded
- * row can be left unowned.
+ * Gives a person a workspace of their own on first use: workspace row, owner
+ * membership and sample data, all written with `workspace_id` so no seeded row
+ * can be left unowned. The timezone comes from the runtime so month boundaries
+ * match the calendar the first user actually sees.
  */
 export async function provisionWorkspace(db: D1Database, identity: Identity): Promise<WorkspaceRef> {
   await upsertUser(db, identity)
   const workspaceId = workspaceIdFor(identity.userId)
   const name = personalName(identity)
+  const timezone = runtimeTimeZone()
   const t = now()
 
   const existing = await db
-    .prepare(`SELECT id, name, seeded_at FROM workspace_records WHERE id = ? OR legacy_owner_sub = ?`)
+    .prepare(`SELECT id, name, seeded_at, timezone, onboarded_at, demo_mode FROM workspaces WHERE id = ? OR legacy_owner = ?`)
     .bind(workspaceId, identity.userId)
-    .first<{ id: string; name: string; seeded_at: number | null }>()
+    .first<{ id: string; name: string; seeded_at: number | null; timezone: string; onboarded_at: number | null; demo_mode: number }>()
 
   if (existing) {
     // The workspace predates this request (upgrade or an earlier visit): make
-    // sure the membership and the legacy row exist, but never reseed.
-    await db.batch([
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO memberships (workspace_id, user_id, role, status, created_at, updated_at)
-           VALUES (?, ?, 'owner', 'active', ?, ?)`,
-        )
-        .bind(existing.id, identity.userId, t, t),
-      db.prepare(`INSERT OR IGNORE INTO workspaces (owner_sub, name, created_at) VALUES (?, ?, ?)`).bind(identity.userId, existing.name, t),
-    ])
-    return { id: existing.id, name: existing.name, role: 'owner', seededAt: existing.seeded_at }
+    // sure the owner membership exists, but never reseed.
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO memberships (workspace_id, user_id, role, status, created_at, updated_at)
+         VALUES (?, ?, 'owner', 'active', ?, ?)`,
+      )
+      .bind(existing.id, identity.userId, t, t)
+      .run()
+    return {
+      id: existing.id,
+      name: existing.name,
+      role: 'owner',
+      seededAt: existing.seeded_at,
+      timezone: existing.timezone,
+      onboardedAt: existing.onboarded_at,
+      demoMode: Number(existing.demo_mode) === 1,
+    }
   }
 
   await db.batch([
     db
       .prepare(
-        `INSERT OR IGNORE INTO workspace_records (id, name, demo_mode, record_visibility, seeded_at, created_at, legacy_owner_sub)
-         VALUES (?, ?, 0, 'all', NULL, ?, ?)`,
+        `INSERT OR IGNORE INTO workspaces (id, name, demo_mode, record_visibility, timezone, seeded_at, onboarded_at, created_at, legacy_owner)
+         VALUES (?, ?, 0, 'all', ?, NULL, NULL, ?, ?)`,
       )
-      .bind(workspaceId, name, t, identity.userId),
-    db.prepare(`INSERT OR IGNORE INTO workspaces (owner_sub, name, created_at) VALUES (?, ?, ?)`).bind(identity.userId, name, t),
+      .bind(workspaceId, name, timezone, t, identity.userId),
     db
       .prepare(
         `INSERT OR IGNORE INTO memberships (workspace_id, user_id, role, status, created_at, updated_at)
@@ -109,53 +124,70 @@ export async function provisionWorkspace(db: D1Database, identity: Identity): Pr
   ])
 
   // A concurrent first request may have seeded already; only seed once.
-  const fresh = await db.prepare(`SELECT seeded_at FROM workspace_records WHERE id = ?`).bind(workspaceId).first<{ seeded_at: number | null }>()
+  const fresh = await db.prepare(`SELECT seeded_at FROM workspaces WHERE id = ?`).bind(workspaceId).first<{ seeded_at: number | null }>()
   let seededAt = fresh?.seeded_at ?? null
   if (seededAt === null) {
     await seedWorkspace(db, identity.userId, workspaceId)
     seededAt = now()
   }
-  return { id: workspaceId, name, role: 'owner', seededAt }
+  return { id: workspaceId, name, role: 'owner', seededAt, timezone, onboardedAt: null, demoMode: false }
 }
 
 /**
- * Active workspace for a request: the single active membership, or a personal
- * workspace provisioned on first use. Client-supplied ids are never consulted.
+ * Active workspace for a request: the most recent active membership, or a
+ * personal workspace provisioned on first use. Client-supplied ids are never
+ * consulted. The users row is refreshed first so every authenticated request
+ * carries the current profile.
  */
 export async function resolveWorkspace(db: D1Database, identity: Identity): Promise<WorkspaceRef> {
+  await upsertUser(db, identity)
   if (await isDeactivated(db, identity.userId)) throw new AccessRevokedError()
   const row = await db
     .prepare(
-      `SELECT w.id, w.name, w.seeded_at, m.role
-       FROM memberships m JOIN workspace_records w ON w.id = m.workspace_id
+      `SELECT w.id, w.name, w.seeded_at, w.timezone, w.onboarded_at, w.demo_mode, m.role
+       FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
        WHERE m.user_id = ? AND m.status = 'active'
-       ORDER BY m.created_at DESC LIMIT 1`,
+       ORDER BY m.updated_at DESC, m.created_at DESC, m.workspace_id DESC LIMIT 1`,
     )
     .bind(identity.userId)
-    .first<{ id: string; name: string; seeded_at: number | null; role: Role }>()
-  if (row) return { id: row.id, name: row.name, role: row.role, seededAt: row.seeded_at }
+    .first<{
+      id: string
+      name: string
+      seeded_at: number | null
+      timezone: string
+      onboarded_at: number | null
+      demo_mode: number
+      role: Role
+    }>()
+  if (row) {
+    return {
+      id: row.id,
+      name: row.name,
+      role: row.role,
+      seededAt: row.seeded_at,
+      timezone: row.timezone,
+      onboardedAt: row.onboarded_at,
+      demoMode: Number(row.demo_mode) === 1,
+    }
+  }
   return provisionWorkspace(db, identity)
 }
 
-/**
- * Resolves the workspace once per request and exposes `{ id, role }`. Every
- * query below this middleware binds `c.get('workspace').id`; a deactivated user
- * fails here with 403, which is what makes deactivation immediate.
- */
-export const requireWorkspace: MiddlewareHandler<AppContext> = async (c, next) => {
-  try {
-    c.set('workspace', await resolveWorkspace(c.get('db'), c.get('identity')))
-  } catch (error) {
-    if (error instanceof AccessRevokedError) return fail(c, 'access_revoked', error.message, 403)
-    throw error
-  }
-  await next()
+/** Marks onboarding done. Existing timestamps are never overwritten. */
+export async function markOnboarded(db: D1Database, workspaceId: string): Promise<number> {
+  const t = now()
+  await db
+    .prepare(`UPDATE workspaces SET onboarded_at = COALESCE(onboarded_at, ?) WHERE id = ?`)
+    .bind(t, workspaceId)
+    .run()
+  return t
 }
 
-/** Renames the workspace in the new table and in the legacy one the build still reads. */
-export async function renameWorkspace(db: D1Database, workspace: WorkspaceRef, legacyOwner: string, name: string): Promise<void> {
-  await db.batch([
-    db.prepare(`UPDATE workspace_records SET name = ? WHERE id = ?`).bind(name, workspace.id),
-    db.prepare(`UPDATE workspaces SET name = ? WHERE owner_sub = ?`).bind(name, legacyOwner),
-  ])
+/** Renames the workspace. Only the resolved workspace is ever touched. */
+export async function renameWorkspace(db: D1Database, workspace: WorkspaceRef, name: string, timezone?: string): Promise<void> {
+  if (timezone) {
+    await db.prepare(`UPDATE workspaces SET name = ?, timezone = ? WHERE id = ?`).bind(name, timezone, workspace.id).run()
+    return
+  }
+  await db.prepare(`UPDATE workspaces SET name = ? WHERE id = ?`).bind(name, workspace.id).run()
 }

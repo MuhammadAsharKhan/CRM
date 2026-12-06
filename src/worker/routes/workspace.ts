@@ -6,21 +6,32 @@ import { ACTIVITY_SELECT, TASK_SELECT, mapActivity, mapTask, now } from '../db'
 import type { AppContext } from '../env'
 import { clearWorkspace, seedWorkspace } from '../seed'
 import { forbidUnless } from '../permissions'
-import { renameWorkspace } from '../tenancy'
-import type { DealStage, Me, Overview } from '../../shared/types'
+import { defaultPipelineId, stagesFor } from '../pipelines'
+import { markOnboarded, renameWorkspace } from '../tenancy'
+import { INVITABLE_ROLES, createInvitation, isInviteEmail, normalizeEmail } from './invitations'
+import { isValidTimeZone, monthKeyInZone, monthLabel, recentMonthKeys } from '../time'
+import type { Me, Overview, Role } from '../../shared/types'
 import { parseWorkspaceName } from '../../shared/schemas'
 import { readPaging } from '../../shared/pagination'
 
 export const workspace = new Hono<AppContext>()
 
-// The workspace is already resolved and provisioned by requireWorkspace, so
-// `/me` only reports it: no request can choose or create a different one.
+// The workspace is already resolved and provisioned by requireAuth, so `/me`
+// only reports it: no request can choose or create a different one.
 workspace.get('/me', async (c) => {
   const user = c.get('user')
   const ws = c.get('workspace')
   const body: Me = {
     user: { sub: user.sub, name: user.name, email: user.email, picture: user.picture },
-    workspace: { id: ws.id, name: ws.name, role: ws.role, seededAt: ws.seededAt },
+    workspace: {
+      id: ws.id,
+      name: ws.name,
+      role: ws.role,
+      seededAt: ws.seededAt,
+      timezone: ws.timezone,
+      onboarded: ws.onboardedAt !== null,
+      demoMode: ws.demoMode,
+    },
     capabilities: { database: true, files: Boolean(c.env.FILES) },
   }
   return privateJson(c, body)
@@ -31,8 +42,99 @@ workspace.patch('/workspace', async (c) => {
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseWorkspaceName(json.body)
   if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
-  await renameWorkspace(c.get('db'), c.get('workspace'), c.get('identity').userId, parsed.value.name)
+  if (parsed.value.timezone !== undefined && !isValidTimeZone(parsed.value.timezone)) {
+    return fail(c, 'validation_error', 'Check the highlighted fields.', 400, { timezone: 'Use an IANA timezone, e.g. Europe/Berlin.' })
+  }
+  await renameWorkspace(c.get('db'), c.get('workspace'), parsed.value.name, parsed.value.timezone)
   return privateJson(c, { ok: true })
+})
+
+/**
+ * `POST /api/workspace/provision` — the last step of /onboarding.
+ *
+ * The workspace already exists (first sign-in provisioned it), so this sets its
+ * name and timezone, applies the sample-data choice, marks onboarding done and
+ * issues the teammate invitations in one call. Only the resolved workspace is
+ * touched, and only by a role that may change settings.
+ */
+workspace.post('/workspace/provision', async (c) => {
+  const denied = forbidUnless(c, 'manage_settings')
+  if (denied) return denied
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const body = (json.body ?? {}) as Record<string, unknown>
+
+  const fields: Record<string, string> = {}
+  const rawName = typeof body.name === 'string' ? body.name.trim() : ''
+  if (rawName.length < 1 || rawName.length > 60) fields.name = 'Enter a workspace name (1–60 characters).'
+
+  const rawTimezone = typeof body.timezone === 'string' ? body.timezone.trim() : ''
+  if (rawTimezone && !isValidTimeZone(rawTimezone)) {
+    fields.timezone = 'Use an IANA timezone, e.g. Europe/Berlin.'
+  }
+
+  const sampleData = body.sampleData === undefined ? true : body.sampleData
+  if (typeof sampleData !== 'boolean') fields.sampleData = 'Choose whether to start with sample data.'
+
+  const rawInvites = body.invites === undefined ? [] : body.invites
+  const invites: { email: string; role: Role }[] = []
+  if (!Array.isArray(rawInvites)) {
+    fields.invites = 'Send invitations as a list.'
+  } else if (rawInvites.length > 10) {
+    fields.invites = 'Invite up to 10 teammates at a time.'
+  } else {
+    for (const entry of rawInvites) {
+      const item = (entry ?? {}) as Record<string, unknown>
+      const email = typeof item.email === 'string' ? normalizeEmail(item.email) : ''
+      const role = (typeof item.role === 'string' ? item.role : 'member') as Role
+      if (!isInviteEmail(email)) {
+        fields.invites = 'One of those email addresses is not valid.'
+        break
+      }
+      if (!INVITABLE_ROLES.includes(role)) {
+        fields.invites = 'Choose admin, member or viewer for each teammate.'
+        break
+      }
+      // The same address twice is one invitation, not an error.
+      if (!invites.some((invite) => invite.email === email)) invites.push({ email, role })
+    }
+  }
+
+  if (Object.keys(fields).length) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, fields)
+
+  const db = c.get('db')
+  const ws = c.get('workspace')
+  const timezone = rawTimezone || ws.timezone
+
+  await renameWorkspace(db, ws, rawName, timezone)
+  // Off means "start empty": whatever the first sign-in seeded is removed.
+  if (sampleData === false) await clearWorkspace(db, ws.id)
+  else if (ws.seededAt === null) await seedWorkspace(db, c.get('identity').userId, ws.id)
+
+  const onboardedAt = await markOnboarded(db, ws.id)
+
+  const created = []
+  for (const invite of invites) {
+    created.push(
+      await createInvitation(db, {
+        workspaceId: ws.id,
+        email: invite.email,
+        role: invite.role,
+        invitedBy: c.get('identity').userId,
+      }),
+    )
+  }
+
+  return privateJson(c, {
+    workspace: { id: ws.id, name: rawName, role: ws.role, timezone, onboardedAt },
+    invitations: created.map((invite) => ({
+      email: invite.email,
+      role: invite.role,
+      expiresAt: invite.expiresAt,
+      // Shown once, so the new owner can copy the links out.
+      token: invite.token,
+    })),
+  })
 })
 
 workspace.post('/workspace/reset', async (c) => {
@@ -40,61 +142,62 @@ workspace.post('/workspace/reset', async (c) => {
   if (denied) return denied
   const db = c.get('db')
   const ws = c.get('workspace')
-  const owner = c.get('identity').userId
-  await clearWorkspace(db, owner, ws.id)
-  await seedWorkspace(db, owner, ws.id)
+  await clearWorkspace(db, ws.id)
+  await seedWorkspace(db, c.get('identity').userId, ws.id)
   return privateJson(c, { ok: true })
 })
 
 workspace.delete('/workspace/data', async (c) => {
   const denied = forbidUnless(c, 'destructive')
   if (denied) return denied
-  await clearWorkspace(c.get('db'), c.get('identity').userId, c.get('workspace').id)
+  await clearWorkspace(c.get('db'), c.get('workspace').id)
   return privateJson(c, { ok: true })
 })
 
+/**
+ * Dashboard totals. Month boundaries follow the workspace's timezone, not UTC:
+ * `close_date` is a date-only string, so the first day of "this month" is the
+ * workspace's calendar date. A UTC server would otherwise report the wrong
+ * month for any workspace that is not on UTC around midnight.
+ */
 workspace.get('/overview', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
+  const workspaceTimezone = c.get('workspace').timezone
   const t = now()
-  const startOfMonth = new Date(t)
-  startOfMonth.setDate(1)
-  startOfMonth.setHours(0, 0, 0, 0)
-  const startOfLast = new Date(startOfMonth)
-  startOfLast.setMonth(startOfLast.getMonth() - 1)
-  const month = startOfMonth.toISOString().slice(0, 10)
-  const lastMonth = startOfLast.toISOString().slice(0, 10)
-  const sixMonths = new Date(startOfMonth)
-  sixMonths.setMonth(sixMonths.getMonth() - 5)
+
+  const currentMonth = monthKeyInZone(t, workspaceTimezone)
+  const monthStart = `${currentMonth}-01`
+  const [previousMonth] = recentMonthKeys(currentMonth, 2)
+  const previousMonthStart = `${previousMonth}-01`
+  const seriesMonths = recentMonthKeys(currentMonth, 6)
+  const seriesStart = `${seriesMonths[0]}-01`
 
   const [pipeline, wonThis, wonLast, openDeals, newContacts, tasksDue, stages, revenue, activity, tasks] = await db.batch([
-    db.prepare(`SELECT COALESCE(SUM(value),0) AS v FROM deals WHERE owner_sub = ? AND stage NOT IN ('won','lost')`).bind(owner),
-    db.prepare(`SELECT COALESCE(SUM(value),0) AS v FROM deals WHERE owner_sub = ? AND stage = 'won' AND close_date >= ?`).bind(owner, month),
-    db.prepare(`SELECT COALESCE(SUM(value),0) AS v FROM deals WHERE owner_sub = ? AND stage = 'won' AND close_date >= ? AND close_date < ?`).bind(owner, lastMonth, month),
-    db.prepare(`SELECT COUNT(*) AS n FROM deals WHERE owner_sub = ? AND stage NOT IN ('won','lost')`).bind(owner),
-    db.prepare(`SELECT COUNT(*) AS n FROM contacts WHERE owner_sub = ? AND created_at >= ?`).bind(owner, t - 30 * 86_400_000),
-    db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE owner_sub = ? AND done_at IS NULL AND due_at IS NOT NULL AND due_at <= ?`).bind(owner, t + 86_400_000),
-    db.prepare(`SELECT stage, COUNT(*) AS n, COALESCE(SUM(value),0) AS v FROM deals WHERE owner_sub = ? GROUP BY stage`).bind(owner),
+    db.prepare(`SELECT COALESCE(SUM(value),0) AS v FROM deals WHERE workspace_id = ? AND stage NOT IN ('won','lost')`).bind(workspaceId),
+    db.prepare(`SELECT COALESCE(SUM(value),0) AS v FROM deals WHERE workspace_id = ? AND stage = 'won' AND close_date >= ?`).bind(workspaceId, monthStart),
+    db.prepare(`SELECT COALESCE(SUM(value),0) AS v FROM deals WHERE workspace_id = ? AND stage = 'won' AND close_date >= ? AND close_date < ?`).bind(workspaceId, previousMonthStart, monthStart),
+    db.prepare(`SELECT COUNT(*) AS n FROM deals WHERE workspace_id = ? AND stage NOT IN ('won','lost')`).bind(workspaceId),
+    db.prepare(`SELECT COUNT(*) AS n FROM contacts WHERE workspace_id = ? AND created_at >= ?`).bind(workspaceId, t - 30 * 86_400_000),
+    db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE workspace_id = ? AND done_at IS NULL AND due_at IS NOT NULL AND due_at <= ?`).bind(workspaceId, t + 86_400_000),
+    db.prepare(`SELECT stage, COUNT(*) AS n, COALESCE(SUM(value),0) AS v FROM deals WHERE workspace_id = ? GROUP BY stage`).bind(workspaceId),
     db
       .prepare(
         `SELECT substr(close_date, 1, 7) AS ym, COALESCE(SUM(value),0) AS v FROM deals
-         WHERE owner_sub = ? AND stage = 'won' AND close_date >= ? GROUP BY ym ORDER BY ym`,
+         WHERE workspace_id = ? AND stage = 'won' AND close_date >= ? GROUP BY ym ORDER BY ym`,
       )
-      .bind(owner, sixMonths.toISOString().slice(0, 10)),
-    db.prepare(`${ACTIVITY_SELECT} WHERE a.owner_sub = ? ORDER BY a.created_at DESC LIMIT 8`).bind(owner),
-    db.prepare(`${TASK_SELECT} WHERE t.owner_sub = ? AND t.done_at IS NULL ORDER BY t.due_at IS NULL, t.due_at ASC LIMIT 6`).bind(owner),
+      .bind(workspaceId, seriesStart),
+    db.prepare(`${ACTIVITY_SELECT} WHERE a.workspace_id = ? ORDER BY a.created_at DESC LIMIT 8`).bind(workspaceId),
+    db.prepare(`${TASK_SELECT} WHERE t.workspace_id = ? AND t.done_at IS NULL ORDER BY t.due_at IS NULL, t.due_at ASC LIMIT 6`).bind(workspaceId),
   ])
 
-  const months: { label: string; value: number }[] = []
   const byMonth = new Map((revenue.results as { ym: string; v: number }[]).map((r) => [r.ym, Number(r.v)]))
-  for (let i = 0; i < 6; i++) {
-    const d = new Date(sixMonths)
-    d.setMonth(d.getMonth() + i)
-    const key = d.toISOString().slice(0, 7)
-    months.push({ label: d.toLocaleString('en', { month: 'short' }), value: byMonth.get(key) ?? 0 })
-  }
+  const months = seriesMonths.map((key) => ({ label: monthLabel(key), value: byMonth.get(key) ?? 0 }))
 
-  const stageRows = stages.results as { stage: DealStage; n: number; v: number }[]
+  // The stage bars follow the workspace's own default pipeline, not a fixed list.
+  const pipelineId = await defaultPipelineId(db, workspaceId)
+  const defaultStages = await stagesFor(db, pipelineId)
+  const stageRows = stages.results as { stage: string; n: number; v: number }[]
   const body: Overview = {
     kpis: {
       pipelineValue: Number((pipeline.results[0] as { v: number }).v),
@@ -105,9 +208,9 @@ workspace.get('/overview', async (c) => {
       tasksDue: Number((tasksDue.results[0] as { n: number }).n),
     },
     revenueSeries: months,
-    stageTotals: (['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost'] as DealStage[]).map((stage) => {
-      const row = stageRows.find((r) => r.stage === stage)
-      return { stage, count: Number(row?.n ?? 0), value: Number(row?.v ?? 0) }
+    stageTotals: defaultStages.map((stage) => {
+      const row = stageRows.find((r) => r.stage === stage.key)
+      return { stage: stage.key, count: Number(row?.n ?? 0), value: Number(row?.v ?? 0) }
     }),
     recentActivity: (activity.results as Record<string, unknown>[]).map(mapActivity),
     upcomingTasks: (tasks.results as Record<string, unknown>[]).map(mapTask),
@@ -120,7 +223,7 @@ workspace.get('/search', async (c) => {
   const q = (params.get('q') ?? '').trim()
   const type = params.get('type')
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const like = `%${q.replace(/[%_]/g, '')}%`
 
   // "View all" mode: one record type, paginated, with a total.
@@ -132,14 +235,14 @@ workspace.get('/search', async (c) => {
         db
           .prepare(
             `SELECT c.id, c.first_name, c.last_name, c.email, c.hue, co.name AS company_name
-             FROM contacts c LEFT JOIN companies co ON co.id = c.company_id AND co.owner_sub = c.owner_sub
-             WHERE c.owner_sub = ? AND (c.first_name || ' ' || c.last_name LIKE ? OR c.email LIKE ?)
+             FROM contacts c LEFT JOIN companies co ON co.id = c.company_id AND co.workspace_id = c.workspace_id
+             WHERE c.workspace_id = ? AND (c.first_name || ' ' || c.last_name LIKE ? OR c.email LIKE ?)
              ORDER BY c.last_activity_at DESC LIMIT ? OFFSET ?`,
           )
-          .bind(owner, like, like, paging.pageSize, paging.offset),
+          .bind(workspaceId, like, like, paging.pageSize, paging.offset),
         db
-          .prepare(`SELECT COUNT(*) AS n FROM contacts c WHERE c.owner_sub = ? AND (c.first_name || ' ' || c.last_name LIKE ? OR c.email LIKE ?)`)
-          .bind(owner, like, like),
+          .prepare(`SELECT COUNT(*) AS n FROM contacts c WHERE c.workspace_id = ? AND (c.first_name || ' ' || c.last_name LIKE ? OR c.email LIKE ?)`)
+          .bind(workspaceId, like, like),
       ])
       const total = Number((count.results[0] as { n: number }).n)
       return privateJson(c, {
@@ -158,8 +261,8 @@ workspace.get('/search', async (c) => {
     }
     if (type === 'companies') {
       const [rows, count] = await db.batch([
-        db.prepare(`SELECT id, name, domain, industry, hue FROM companies WHERE owner_sub = ? AND name LIKE ? ORDER BY name LIMIT ? OFFSET ?`).bind(owner, like, paging.pageSize, paging.offset),
-        db.prepare(`SELECT COUNT(*) AS n FROM companies WHERE owner_sub = ? AND name LIKE ?`).bind(owner, like),
+        db.prepare(`SELECT id, name, domain, industry, hue FROM companies WHERE workspace_id = ? AND name LIKE ? ORDER BY name LIMIT ? OFFSET ?`).bind(workspaceId, like, paging.pageSize, paging.offset),
+        db.prepare(`SELECT COUNT(*) AS n FROM companies WHERE workspace_id = ? AND name LIKE ?`).bind(workspaceId, like),
       ])
       const total = Number((count.results[0] as { n: number }).n)
       return privateJson(c, {
@@ -171,8 +274,8 @@ workspace.get('/search', async (c) => {
       })
     }
     const [rows, count] = await db.batch([
-      db.prepare(`SELECT id, title, stage, value, updated_at FROM deals WHERE owner_sub = ? AND title LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`).bind(owner, like, paging.pageSize, paging.offset),
-      db.prepare(`SELECT COUNT(*) AS n FROM deals WHERE owner_sub = ? AND title LIKE ?`).bind(owner, like),
+      db.prepare(`SELECT id, title, stage, value, updated_at FROM deals WHERE workspace_id = ? AND title LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`).bind(workspaceId, like, paging.pageSize, paging.offset),
+      db.prepare(`SELECT COUNT(*) AS n FROM deals WHERE workspace_id = ? AND title LIKE ?`).bind(workspaceId, like),
     ])
     const total = Number((count.results[0] as { n: number }).n)
     return privateJson(c, {
@@ -188,11 +291,11 @@ workspace.get('/search', async (c) => {
   const [contacts, companies, deals] = await db.batch([
     db
       .prepare(
-        `SELECT id, first_name, last_name, email, hue FROM contacts WHERE owner_sub = ? AND (first_name || ' ' || last_name LIKE ? OR email LIKE ?) ORDER BY last_activity_at DESC LIMIT 5`,
+        `SELECT id, first_name, last_name, email, hue FROM contacts WHERE workspace_id = ? AND (first_name || ' ' || last_name LIKE ? OR email LIKE ?) ORDER BY last_activity_at DESC LIMIT 5`,
       )
-      .bind(owner, like, like),
-    db.prepare(`SELECT id, name, domain, hue FROM companies WHERE owner_sub = ? AND name LIKE ? ORDER BY name LIMIT 5`).bind(owner, like),
-    db.prepare(`SELECT id, title, stage, value FROM deals WHERE owner_sub = ? AND title LIKE ? ORDER BY updated_at DESC LIMIT 5`).bind(owner, like),
+      .bind(workspaceId, like, like),
+    db.prepare(`SELECT id, name, domain, hue FROM companies WHERE workspace_id = ? AND name LIKE ? ORDER BY name LIMIT 5`).bind(workspaceId, like),
+    db.prepare(`SELECT id, title, stage, value FROM deals WHERE workspace_id = ? AND title LIKE ? ORDER BY updated_at DESC LIMIT 5`).bind(workspaceId, like),
   ])
   return privateJson(c, {
     contacts: (contacts.results as Record<string, unknown>[]).map((r) => ({

@@ -15,6 +15,74 @@ export const DEAL_STAGES: { key: DealStage; label: string }[] = [
 
 export type ActivityKind = 'note' | 'call' | 'email' | 'meeting' | 'stage' | 'file' | 'created'
 
+/** A workspace-defined field on top of the built-in record columns. */
+export type CustomFieldType = 'text' | 'number' | 'date' | 'select' | 'multiselect' | 'boolean'
+export type CustomFieldEntity = 'contact' | 'company' | 'deal'
+export type CustomValue = string | number | boolean | string[] | null
+export type CustomData = Record<string, CustomValue>
+
+export interface CustomField {
+  id: string
+  entityType: CustomFieldEntity
+  key: string
+  label: string
+  type: CustomFieldType
+  options: string[]
+  required: boolean
+  position: number
+}
+
+/** One stage of one pipeline. Deals store `stage` = this key. */
+export interface PipelineStage {
+  id: string
+  key: string
+  label: string
+  probability: number
+  position: number
+  color: string | null
+}
+
+export interface Pipeline {
+  id: string
+  name: string
+  isDefault: boolean
+  position: number
+  stages: PipelineStage[]
+}
+
+/** A web-to-lead form: the public URL is `/f/<slug>`. */
+export interface LeadFormField {
+  key: string
+  label: string
+  type: 'text' | 'email' | 'tel' | 'textarea' | 'select'
+  required: boolean
+  options?: string[]
+}
+
+export interface LeadForm {
+  id: string
+  name: string
+  slug: string
+  fields: LeadFormField[]
+  redirectUrl: string | null
+  honeypot: string
+  active: boolean
+  /** Open a deal in the default pipeline for each submission. */
+  createDeal: boolean
+  submissions?: number
+  createdAt: number
+}
+
+export interface LeadFormSubmission {
+  id: string
+  formId: string
+  contactId: string | null
+  contactName: string | null
+  dealId: string | null
+  payload: Record<string, string>
+  createdAt: number
+}
+
 export interface Company {
   id: string
   name: string
@@ -29,6 +97,7 @@ export interface Company {
   updatedBy: string | null
   createdAt: number
   updatedAt: number
+  customData?: CustomData
   contactCount?: number
   dealCount?: number
   openValue?: number
@@ -49,6 +118,7 @@ export interface Contact {
   lastActivityAt: number
   assigneeId: string | null
   assigneeName?: string | null
+  customData?: CustomData
   createdBy: string | null
   updatedBy: string | null
   createdAt: number
@@ -64,10 +134,13 @@ export interface Deal {
   contactName?: string | null
   contactHue?: number | null
   value: number
-  stage: DealStage
+  /** The stage key inside `pipelineId`; pipelines define what keys exist. */
+  stage: string
   /** Optimistic-concurrency token: sent back on move so stale writes can be rejected. */
   version: number
   position: number
+  pipelineId: string
+  customData?: CustomData
   closeDate: string | null
   assigneeId: string | null
   assigneeName?: string | null
@@ -130,7 +203,17 @@ export type Role = 'owner' | 'admin' | 'member' | 'viewer'
 
 export interface Me {
   user: { sub: string; name?: string; email?: string; picture?: string }
-  workspace: { id: string; name: string; role: Role; seededAt: number | null }
+  workspace: {
+    id: string
+    name: string
+    role: Role
+    seededAt: number | null
+    timezone: string
+    /** False until the person finished /onboarding for this workspace. */
+    onboarded: boolean
+    /** True for the public, read-only demo workspace. */
+    demoMode: boolean
+  }
   capabilities: { database: boolean; files: boolean }
 }
 
@@ -144,7 +227,7 @@ export interface Overview {
     tasksDue: number
   }
   revenueSeries: { label: string; value: number }[]
-  stageTotals: { stage: DealStage; count: number; value: number }[]
+  stageTotals: { stage: string; count: number; value: number }[]
   recentActivity: Activity[]
   upcomingTasks: Task[]
 }

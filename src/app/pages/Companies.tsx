@@ -1,12 +1,15 @@
-import { Building2, Plus, Search } from 'lucide-react'
+import { Building2, Plus, Search, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
+import { DuplicatesBanner } from '../components/Duplicates'
 import { CompanyForm } from '../components/forms'
+import { ExportButton, ImportDialog } from '../components/ImportExport'
 import { Pagination } from '../components/Pagination'
 import { Button, CompanyMark, EmptyState, ErrorState, Input, PageHeader, Select, Skeleton } from '../components/ui'
 import { useCompanies } from '../lib/api'
 import { moneyCompact } from '../lib/format'
+import { useHref } from '../lib/nav'
 
 export function Companies() {
   const [q, setQ] = useState('')
@@ -14,7 +17,9 @@ export function Companies() {
   const [page, setPage] = useState(0)
   const { data, isLoading, error, refetch } = useCompanies({ q, sort, page })
   const [creating, setCreating] = useState(false)
+  const [importing, setImporting] = useState(false)
   const navigate = useNavigate()
+  const href = useHref()
 
   return (
     <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
@@ -22,12 +27,21 @@ export function Companies() {
         title="Companies"
         subtitle={data ? `${data.total} ${data.total === 1 ? 'company' : 'companies'}` : undefined}
         actions={
-          <Button variant="primary" onClick={() => setCreating(true)}>
-            <Plus />
-            New company
-          </Button>
+          <>
+            <ExportButton entity="companies" />
+            <Button onClick={() => setImporting(true)}>
+              <Upload />
+              Import
+            </Button>
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              <Plus />
+              New company
+            </Button>
+          </>
         }
       />
+      <DuplicatesBanner entity="companies" />
+      <ImportDialog entity="companies" open={importing} onClose={() => setImporting(false)} />
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <div className="relative min-w-[240px] max-w-sm flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
@@ -60,7 +74,7 @@ export function Companies() {
         {data?.items.map((c) => (
           <Link
             key={c.id}
-            to={`/companies/${c.id}`}
+            to={href(`/companies/${c.id}`)}
             className="flex h-[132px] flex-col justify-between rounded-card border border-line bg-surface p-4 transition-[border-color,box-shadow] hover:border-line-strong hover:shadow-card"
           >
             <div className="flex items-start gap-3">
@@ -108,7 +122,7 @@ export function Companies() {
         />
       )}
       {data && <Pagination page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} label="companies" />}
-      <CompanyForm open={creating} onClose={() => setCreating(false)} onSaved={(c) => navigate(`/companies/${c.id}`)} />
+      <CompanyForm open={creating} onClose={() => setCreating(false)} onSaved={(c) => navigate(href(`/companies/${c.id}`))} />
     </div>
   )
 }

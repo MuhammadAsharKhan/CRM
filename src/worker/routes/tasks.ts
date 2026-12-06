@@ -15,7 +15,7 @@ const STATUS = new Set(['open', 'done', 'all'])
 
 tasks.get('/', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const params = new URL(c.req.url).searchParams
   const paging = readPaging(params)
   const status = STATUS.has(params.get('status') ?? '') ? (params.get('status') as string) : 'all'
@@ -23,8 +23,8 @@ tasks.get('/', async (c) => {
   const contactId = params.get('contactId')
   const dealId = params.get('dealId')
 
-  const where = ['t.owner_sub = ?']
-  const binds: unknown[] = [owner]
+  const where = ['t.workspace_id = ?']
+  const binds: unknown[] = [workspaceId]
   if (status === 'open') where.push('t.done_at IS NULL')
   if (status === 'done') where.push('t.done_at IS NOT NULL')
   if (contactId) {
@@ -67,7 +67,8 @@ tasks.get('/', async (c) => {
 
 tasks.post('/', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const userId = c.get('identity').userId
+  const workspaceId = c.get('workspace').id
   const json = await readJson(c)
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseTask(json.body, 'create')
@@ -76,7 +77,7 @@ tasks.post('/', async (c) => {
   const title = input.title ?? ''
   const deniedAssignee = await invalidAssignee(c, input.assigneeId)
   if (deniedAssignee) return deniedAssignee
-  if (await hasForeignLink(c.get('db'), c.get('workspace').id, [
+  if (await hasForeignLink(db, workspaceId, [
     { table: 'contacts', id: input.contactId },
     { table: 'deals', id: input.dealId },
   ])) {
@@ -87,24 +88,23 @@ tasks.post('/', async (c) => {
     const taskId = id()
     await db
       .prepare(
-        `INSERT INTO tasks (id, owner_sub, workspace_id, title, due_at, done_at, contact_id, deal_id, assignee_id, created_by, updated_by, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, workspace_id, title, due_at, done_at, contact_id, deal_id, assignee_id, created_by, updated_by, created_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         taskId,
-        owner,
-        c.get('workspace').id,
+        workspaceId,
         title,
         input.dueAt ?? null,
         input.contactId ?? null,
         input.dealId ?? null,
         input.assigneeId ?? null,
-        owner,
-        owner,
+        userId,
+        userId,
         now(),
       )
       .run()
-    const row = await db.prepare(`${TASK_SELECT} WHERE t.owner_sub = ? AND t.id = ?`).bind(owner, taskId).first()
+    const row = await db.prepare(`${TASK_SELECT} WHERE t.workspace_id = ? AND t.id = ?`).bind(workspaceId, taskId).first()
     return { status: 201, body: { task: mapTask(row as Record<string, unknown>) } }
   })
   if (result.replayed) c.header('Idempotency-Replayed', 'true')
@@ -113,20 +113,21 @@ tasks.post('/', async (c) => {
 
 tasks.patch('/:id', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const userId = c.get('identity').userId
+  const workspaceId = c.get('workspace').id
   const taskId = c.req.param('id')
   const json = await readJson(c)
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseTask(json.body, 'update')
   if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
   const input = parsed.value
-  const existing = await db.prepare(`SELECT * FROM tasks WHERE owner_sub = ? AND id = ?`).bind(owner, taskId).first<Record<string, unknown>>()
+  const existing = await db.prepare(`SELECT * FROM tasks WHERE workspace_id = ? AND id = ?`).bind(workspaceId, taskId).first<Record<string, unknown>>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
   const deniedEdit = forbidRecord(c, 'update', existing)
   if (deniedEdit) return deniedEdit
   const deniedAssignee = await invalidAssignee(c, input.assigneeId)
   if (deniedAssignee) return deniedAssignee
-  if (await hasForeignLink(db, c.get('workspace').id, [
+  if (await hasForeignLink(db, workspaceId, [
     { table: 'contacts', id: input.contactId },
     { table: 'deals', id: input.dealId },
   ])) {
@@ -137,7 +138,7 @@ tasks.patch('/:id', async (c) => {
   const doneAt = input.done === undefined ? (existing.done_at as number | null) : input.done ? now() : null
   await db
     .prepare(
-      `UPDATE tasks SET title = ?, due_at = ?, done_at = ?, contact_id = ?, deal_id = ?, assignee_id = ?, updated_by = ? WHERE owner_sub = ? AND id = ?`,
+      `UPDATE tasks SET title = ?, due_at = ?, done_at = ?, contact_id = ?, deal_id = ?, assignee_id = ?, updated_by = ? WHERE workspace_id = ? AND id = ?`,
     )
     .bind(
       title,
@@ -146,27 +147,27 @@ tasks.patch('/:id', async (c) => {
       input.contactId === undefined ? (existing.contact_id as string | null) : input.contactId,
       input.dealId === undefined ? (existing.deal_id as string | null) : input.dealId,
       input.assigneeId === undefined ? (existing.assignee_id as string | null) : input.assigneeId,
-      c.get('identity').userId,
-      owner,
+      userId,
+      workspaceId,
       taskId,
     )
     .run()
-  const row = await db.prepare(`${TASK_SELECT} WHERE t.owner_sub = ? AND t.id = ?`).bind(owner, taskId).first()
+  const row = await db.prepare(`${TASK_SELECT} WHERE t.workspace_id = ? AND t.id = ?`).bind(workspaceId, taskId).first()
   return privateJson(c, { task: mapTask(row as Record<string, unknown>) })
 })
 
 tasks.delete('/:id', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const taskId = c.req.param('id')
   const existing = await db
-    .prepare(`SELECT created_by, assignee_id FROM tasks WHERE owner_sub = ? AND id = ?`)
-    .bind(owner, taskId)
+    .prepare(`SELECT created_by, assignee_id FROM tasks WHERE workspace_id = ? AND id = ?`)
+    .bind(workspaceId, taskId)
     .first<{ created_by: string | null; assignee_id: string | null }>()
   if (existing) {
     const denied = forbidRecord(c, 'delete', existing)
     if (denied) return denied
   }
-  await db.prepare(`DELETE FROM tasks WHERE owner_sub = ? AND id = ?`).bind(owner, taskId).run()
+  await db.prepare(`DELETE FROM tasks WHERE workspace_id = ? AND id = ?`).bind(workspaceId, taskId).run()
   return privateJson(c, { ok: true })
 })

@@ -1,13 +1,16 @@
-import { ChevronLeft, ChevronRight, MoreHorizontal, Plus, Search, Users } from 'lucide-react'
+import { ChevronLeft, ChevronRight, MoreHorizontal, Plus, Search, Upload, Users } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 
 import { BulkAssignBar } from '../components/assignee'
+import { DuplicatesBanner } from '../components/Duplicates'
+import { ExportButton, ImportDialog } from '../components/ImportExport'
 import { ContactForm, statusLabel, statusTone } from '../components/forms'
 import { Avatar, Badge, Button, Checkbox, ConfirmDialog, EmptyState, ErrorState, Input, Menu, PageHeader, Select, Skeleton } from '../components/ui'
 import { api, useApiMutation, useContacts } from '../lib/api'
 import { cx } from '../lib/cx'
 import { relativeTime } from '../lib/format'
+import { useHref } from '../lib/nav'
 import { CONTACT_STATUSES, type Contact } from '../../shared/types'
 
 export function Contacts() {
@@ -18,7 +21,9 @@ export function Contacts() {
   const page = Number(params.get('page') ?? 0)
   const { data, isLoading, isFetching, error, refetch } = useContacts({ q, status, sort, page })
   const navigate = useNavigate()
+  const href = useHref()
   const [creating, setCreating] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [editing, setEditing] = useState<Contact | undefined>()
   const [deleting, setDeleting] = useState<Contact | undefined>()
   const [selected, setSelected] = useState<string[]>([])
@@ -41,12 +46,21 @@ export function Contacts() {
         title="Contacts"
         subtitle={data ? `${data.total} ${data.total === 1 ? 'person' : 'people'}` : undefined}
         actions={
-          <Button variant="primary" onClick={() => setCreating(true)}>
-            <Plus />
-            New contact
-          </Button>
+          <>
+            <ExportButton entity="contacts" />
+            <Button onClick={() => setImporting(true)}>
+              <Upload />
+              Import
+            </Button>
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              <Plus />
+              New contact
+            </Button>
+          </>
         }
       />
+
+      <DuplicatesBanner entity="contacts" />
 
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <div className="relative min-w-[240px] flex-1 sm:max-w-sm">
@@ -120,7 +134,7 @@ export function Contacts() {
             {data?.items.map((c) => (
               <tr
                 key={c.id}
-                onClick={() => navigate(`/contacts/${c.id}`)}
+                onClick={() => navigate(href(`/contacts/${c.id}`))}
                 className="h-14 cursor-pointer transition-colors hover:bg-surface-2/60"
               >
                 <td className="px-4" onClick={(event) => event.stopPropagation()}>
@@ -157,7 +171,7 @@ export function Contacts() {
                       </Button>
                     }
                     items={[
-                      { label: 'Open', onSelect: () => navigate(`/contacts/${c.id}`) },
+                      { label: 'Open', onSelect: () => navigate(href(`/contacts/${c.id}`)) },
                       { label: 'Edit', onSelect: () => setEditing(c) },
                       { label: 'Delete', danger: true, onSelect: () => setDeleting(c) },
                     ]}
@@ -203,7 +217,8 @@ export function Contacts() {
         </div>
       )}
 
-      <ContactForm open={creating} onClose={() => setCreating(false)} onSaved={(c) => navigate(`/contacts/${c.id}`)} />
+      <ImportDialog entity="contacts" open={importing} onClose={() => setImporting(false)} />
+      <ContactForm open={creating} onClose={() => setCreating(false)} onSaved={(c) => navigate(href(`/contacts/${c.id}`))} />
       <ContactForm open={Boolean(editing)} initial={editing} onClose={() => setEditing(undefined)} />
       <ConfirmDialog
         open={Boolean(deleting)}

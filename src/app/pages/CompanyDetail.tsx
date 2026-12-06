@@ -3,23 +3,27 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
 import { AssigneePicker, Attribution } from '../components/assignee'
+import { CustomFieldValues } from '../components/CustomFields'
+import { DuplicateHint } from '../components/Duplicates'
 import { CompanyForm, ContactForm, DealForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline } from '../components/records'
 import { Avatar, Badge, Button, CompanyMark, ConfirmDialog, ErrorState, Spinner } from '../components/ui'
 import { api, useApiMutation, useCompany } from '../lib/api'
 import { money, relativeTime } from '../lib/format'
+import { useHref } from '../lib/nav'
 import { DEAL_STAGES } from '../../shared/types'
 
 export function CompanyDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const href = useHref()
   const { data, isLoading, error, refetch } = useCompany(id)
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [newContact, setNewContact] = useState(false)
   const [newDeal, setNewDeal] = useState(false)
   const remove = useApiMutation(() => api(`/companies/${id}`, { method: 'DELETE' }), ['companies', 'contacts', 'deals', 'overview'], {
-    onSuccess: () => navigate('/companies'),
+    onSuccess: () => navigate(href('/companies')),
   })
 
   if (error) {
@@ -44,7 +48,7 @@ export function CompanyDetail() {
 
   return (
     <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
-      <Link to="/companies" className="inline-flex h-8 items-center gap-1.5 rounded-tile text-[13px] text-muted hover:text-fg">
+      <Link to={href('/companies')} className="inline-flex h-8 items-center gap-1.5 rounded-tile text-[13px] text-muted hover:text-fg">
         <ArrowLeft className="size-4" />
         Companies
       </Link>
@@ -78,6 +82,8 @@ export function CompanyDetail() {
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <AssigneePicker path="companies" id={company.id} value={company.assigneeId} className="w-[180px]" />
               <Attribution assigneeId={company.assigneeId} createdBy={company.createdBy} updatedBy={company.updatedBy} />
+              {(data.customFields?.length ?? 0) > 0 && <CustomFieldValues definitions={data.customFields} data={company.customData} />}
+              <DuplicateHint entity="companies" id={company.id} label="This company" />
             </div>
           </div>
         </div>
@@ -117,7 +123,7 @@ export function CompanyDetail() {
           <ul className="mt-2 flex flex-col gap-1.5">
             {contacts.map((c) => (
               <li key={c.id}>
-                <Link to={`/contacts/${c.id}`} className="flex h-14 items-center gap-3 rounded-control border border-line px-3 transition-colors hover:bg-surface-2/60">
+                <Link to={href(`/contacts/${c.id}`)} className="flex h-14 items-center gap-3 rounded-control border border-line px-3 transition-colors hover:bg-surface-2/60">
                   <Avatar name={`${c.firstName} ${c.lastName}`} hue={c.hue} src={c.avatarKey ? `/api/files/avatar/${c.id}` : null} size={32} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13.5px] font-medium">
@@ -144,7 +150,7 @@ export function CompanyDetail() {
           <ul className="mt-2 flex flex-col gap-1.5">
             {deals.map((d) => (
               <li key={d.id}>
-                <Link to={`/deals?deal=${d.id}`} className="flex h-14 items-center gap-3 rounded-control border border-line px-3 transition-colors hover:bg-surface-2/60">
+                <Link to={href(`/deals?deal=${d.id}`)} className="flex h-14 items-center gap-3 rounded-control border border-line px-3 transition-colors hover:bg-surface-2/60">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13.5px] font-medium">{d.title}</span>
                     <span className="block text-[12px] text-faint">

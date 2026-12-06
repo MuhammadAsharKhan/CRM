@@ -3,6 +3,9 @@
 *.log
 .dev.vars
 .dev.vars.*
+.env
+.env.*
+!.env.example
 .tmp
 .wrangler
 backups

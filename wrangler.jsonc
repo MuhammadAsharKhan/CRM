@@ -8,11 +8,24 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": true
   },
-  // Create these once (`wrangler d1 create crm`, `wrangler r2 bucket create crm-files`)
-  // and replace the id below with the real one before deploying.
+  // Create these once (`wrangler d1 create crm`, `wrangler r2 bucket create crm-files`,
+  // `wrangler kv namespace create FIREBASE_PUBLIC_JWK_CACHE_KV`) and replace the ids
+  // below with the real ones before deploying.
   "d1_databases": [
     { "binding": "DB", "database_name": "crm", "database_id": "00000000-0000-0000-0000-000000000000" }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }],
+  // Caches Google's public signing keys so an ID token is verified without a
+  // network round trip on every request.
+  "kv_namespaces": [
+    { "binding": "FIREBASE_PUBLIC_JWK_CACHE_KV", "id": "00000000000000000000000000000000" }
+  ],
+  "vars": {
+    // Replace with your Firebase project id (Firebase console → Project settings).
+    "FIREBASE_PROJECT_ID": "your-firebase-project-id"
+  },
+  // Nightly demo reset (03:00 UTC): the public demo workspace is cleared and
+  // re-seeded so visitors cannot leave anything behind.
+  "triggers": { "crons": ["0 3 * * *"] },
   "observability": { "enabled": true }
 }

@@ -8,6 +8,7 @@ import { Badge, Button, Checkbox, EmptyState, ErrorState, PageHeader, Select, Sk
 import { api, useApiMutation, useTasks } from '../lib/api'
 import { cx } from '../lib/cx'
 import { dueLabel } from '../lib/format'
+import { useHref } from '../lib/nav'
 import type { Task } from '../../shared/types'
 
 type Group = { key: string; title: string; items: Task[] }
@@ -20,6 +21,7 @@ export function Tasks() {
   const [editing, setEditing] = useState<Task | undefined>()
   const toggle = useApiMutation((input: { id: string; done: boolean }) => api(`/tasks/${input.id}`, { method: 'PATCH', json: { done: input.done } }), ['tasks', 'overview'])
   const remove = useApiMutation((id: string) => api(`/tasks/${id}`, { method: 'DELETE' }), ['tasks', 'overview'])
+  const href = useHref()
 
   const items = data?.items ?? []
   const now = Date.now()
@@ -105,7 +107,7 @@ export function Tasks() {
                       <span className={cx('block truncate text-[13.5px]', Boolean(t.doneAt) && 'text-faint line-through')}>{t.title}</span>
                     </button>
                     {t.contactName && (
-                      <Link to={`/contacts/${t.contactId}`} className="hidden truncate text-[12.5px] text-muted hover:text-fg sm:block">
+                      <Link to={href(`/contacts/${t.contactId}`)} className="hidden truncate text-[12.5px] text-muted hover:text-fg sm:block">
                         {t.contactName}
                       </Link>
                     )}

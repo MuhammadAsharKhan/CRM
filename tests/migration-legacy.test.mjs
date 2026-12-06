@@ -1,8 +1,10 @@
-// The staged upgrade, end to end: a database in the shape this release ships
-// today (owner_sub only) is seeded, snapshotted, migrated to 0007, and verified.
+// The staged upgrade, end to end: a database in the shape 0001–0007 leave
+// behind (owner_sub keyed, two owners with linked records) is seeded,
+// snapshotted, migrated to 0008 and verified — data intact, rekeyed to
+// workspace_id, and no owner_sub left anywhere.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -14,6 +16,9 @@ const persist = join(scratch, 'state')
 const baseline = join(scratch, 'baseline.json')
 const reports = join(scratch, 'reports')
 const wranglerBin = join(root, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
+// The upgrade runs from 0007 to whatever the newest migration is, so the expected
+// counts follow the migrations folder instead of being pinned to one release.
+const MIGRATION_COUNT = readdirSync(join(root, 'migrations')).filter((file) => file.endsWith('.sql')).length
 
 after(() => rmSync(scratch, { recursive: true, force: true }))
 
@@ -40,7 +45,7 @@ function verifier(...args) {
   return run(['scripts/verify-workspace-migration.mjs', ...args, '--persist-to', persist, '--report-dir', reports])
 }
 
-/** Two owners with linked records, exactly as the pre-migration build writes them. */
+/** Two owners with linked records, exactly as the owner_sub-era build writes them. */
 function seedLegacyData() {
   const now = Date.now()
   const rows = [
@@ -74,16 +79,17 @@ function seedLegacyData() {
   assert.equal(result.status, 0, `seed failed: ${output(result).slice(0, 400)}`)
 }
 
-test('a legacy database upgrades without losing or orphaning a row', () => {
-  const first = migrate('--to', '5')
+test('a legacy database upgrades to the latest schema without losing or orphaning a row', () => {
+  const first = migrate('--to', '7')
   assert.equal(first.status, 0, output(first))
-  assert.match(output(first), /Applied 5 migration\(s\)/)
+  assert.match(output(first), /Applied 7 migration\(s\)/)
 
   seedLegacyData()
 
   const snap = verifier('snapshot', '--out', baseline)
   assert.equal(snap.status, 0, output(snap))
   const before = JSON.parse(readFileSync(baseline, 'utf8'))
+  assert.equal(before.shape, 'owner_sub')
   assert.deepEqual(Object.keys(before.workspaces).sort(), ['owner-a', 'owner-b'])
   assert.equal(before.workspaces['owner-a'].companies, 1)
   assert.equal(before.workspaces['owner-a'].pipeline, 12000)
@@ -91,7 +97,7 @@ test('a legacy database upgrades without losing or orphaning a row', () => {
 
   const upgrade = migrate()
   assert.equal(upgrade.status, 0, output(upgrade))
-  assert.match(output(upgrade), /Applied 2 migration\(s\); 7 total/)
+  assert.match(output(upgrade), new RegExp(`Applied ${MIGRATION_COUNT - 7} migration\\(s\\); ${MIGRATION_COUNT} total`))
 
   const verify = verifier('verify', '--baseline', baseline)
   const text = output(verify)
@@ -101,21 +107,35 @@ test('a legacy database upgrades without losing or orphaning a row', () => {
   assert.ok(summary, `no summary in output:\n${text.slice(-800)}`)
   assert.equal(summary[1], summary[2], 'every check passed')
 
-  // Two workspaces, two owner memberships, and every row assigned.
-  const workspaces = sql('SELECT id, legacy_owner_sub FROM workspace_records ORDER BY legacy_owner_sub')
-  assert.deepEqual(workspaces.map((row) => row.legacy_owner_sub), ['owner-a', 'owner-b'])
+  // Two workspaces, two owner memberships, and every row rekeyed to workspace_id.
+  const workspaces = sql('SELECT id, legacy_owner FROM workspaces ORDER BY legacy_owner')
+  assert.deepEqual(workspaces.map((row) => row.legacy_owner), ['owner-a', 'owner-b'])
   for (const workspace of workspaces) {
     const owned = sql(`SELECT COUNT(*) AS n FROM companies WHERE workspace_id = '${workspace.id}'`)
     assert.equal(owned[0].n, 1)
   }
-  const unowned = sql(`SELECT (SELECT COUNT(*) FROM deals WHERE workspace_id IS NULL) + (SELECT COUNT(*) FROM contacts WHERE workspace_id IS NULL) + (SELECT COUNT(*) FROM activities WHERE workspace_id IS NULL) + (SELECT COUNT(*) FROM tasks WHERE workspace_id IS NULL) AS n`)
-  assert.equal(unowned[0].n, 0, 'no record is left without a workspace')
+
+  // owner_sub is gone from every table and workspace_id can no longer be NULL.
+  const leftovers = sql(
+    "SELECT COUNT(*) AS n FROM pragma_table_info('companies') WHERE name = 'owner_sub'",
+  )
+  assert.equal(leftovers[0].n, 0, 'companies has no owner_sub column')
+  for (const table of ['contacts', 'deals', 'activities', 'tasks', 'files', 'idempotency_keys', 'rate_limits']) {
+    const found = sql(`SELECT COUNT(*) AS n FROM pragma_table_info('${table}') WHERE name = 'owner_sub'`)
+    assert.equal(found[0].n, 0, `${table} has no owner_sub column`)
+  }
+  const notNull = sql(
+    "SELECT COUNT(*) AS n FROM pragma_table_info('deals') WHERE name = 'workspace_id' AND \"notnull\" = 1",
+  )
+  assert.equal(notNull[0].n, 1, 'deals.workspace_id is NOT NULL')
+  const legacyTable = sql("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'workspace_records'")
+  assert.equal(legacyTable[0].n, 0, 'workspace_records was renamed to workspaces')
 
   // The verifier must fail loudly on a real regression, not only on a tampered baseline.
-  run([wranglerBin, 'd1', 'execute', 'crm', '--local', '--persist-to', persist, '--command', `UPDATE deals SET workspace_id = NULL WHERE id = (SELECT id FROM deals WHERE owner_sub = 'owner-a' LIMIT 1)`])
+  run([wranglerBin, 'd1', 'execute', 'crm', '--local', '--persist-to', persist, '--command', `DELETE FROM companies WHERE id = 'a-co'`])
   const broken = verifier('verify', '--baseline', baseline)
   const brokenText = output(broken)
-  assert.equal(broken.status, 1, 'a NULL workspace_id must fail verification')
+  assert.equal(broken.status, 1, 'losing a row must fail verification')
   assert.match(brokenText, /^FAIL/m)
-  assert.match(brokenText, /no NULL workspace_id/)
+  assert.match(brokenText, /total row count unchanged/)
 })

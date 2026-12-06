@@ -6,6 +6,7 @@
  * Parsers return either normalized values or per-field messages.
  */
 import type { FieldErrors } from './errors'
+import { CUSTOM_FIELD_ENTITIES, CUSTOM_FIELD_TYPES, customKeyFor, type CustomFieldEntity, type CustomFieldType } from './custom'
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; fields: FieldErrors }
 
@@ -64,6 +65,33 @@ export type ContactPayload = {
   title?: string | null
   status?: (typeof CONTACT_STATUSES)[number]
   companyId?: string | null
+  customData?: Record<string, unknown>
+}
+
+/**
+ * `customData` is shape-checked here (an object of scalars) and validated
+ * against the workspace's definitions in the route, which can read them.
+ */
+function parseCustomInput(
+  raw: Record<string, unknown>,
+  fields: FieldErrors,
+  value: { customData?: Record<string, unknown> },
+  mode: 'create' | 'update',
+) {
+  if (raw.customData === undefined) {
+    if (mode === 'create') value.customData = {}
+    return
+  }
+  const data = raw.customData
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    fields.customData = 'Must be an object.'
+    return
+  }
+  if (Object.keys(data as object).length > 40) {
+    fields.customData = 'At most 40 custom fields per record.'
+    return
+  }
+  value.customData = data as Record<string, unknown>
 }
 
 /** `assigneeId` is any active member id, or null to leave a record unassigned. */
@@ -115,6 +143,7 @@ export function parseContact(body: unknown, mode: 'create' | 'update'): Parsed<C
   } else if (mode === 'create') value.companyId = null
 
   parseAssignee(raw, fields, value, mode)
+  parseCustomInput(raw, fields, value, mode)
 
   return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
 }
@@ -126,6 +155,7 @@ export type CompanyPayload = {
   industry?: string | null
   size?: (typeof COMPANY_SIZES)[number]
   location?: string | null
+  customData?: Record<string, unknown>
 }
 
 export function parseCompany(body: unknown, mode: 'create' | 'update'): Parsed<CompanyPayload> {
@@ -154,6 +184,7 @@ export function parseCompany(body: unknown, mode: 'create' | 'update'): Parsed<C
   } else if (mode === 'create') value.size = 'Unknown'
 
   parseAssignee(raw, fields, value, mode)
+  parseCustomInput(raw, fields, value, mode)
 
   return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
 }
@@ -164,8 +195,11 @@ export type DealPayload = {
   companyId?: string | null
   contactId?: string | null
   value?: number
-  stage?: (typeof DEAL_STAGES)[number]
+  /** A stage key of the deal's pipeline; the route checks it exists there. */
+  stage?: string
   closeDate?: string | null
+  pipelineId?: string
+  customData?: Record<string, unknown>
   afterId?: string | null
   beforeId?: string | null
   version?: number
@@ -187,10 +221,11 @@ export function parseDeal(body: unknown, mode: 'create' | 'update'): Parsed<Deal
     else value.value = Math.round(amount)
   } else if (mode === 'create') value.value = 0
 
-  if (raw.stage !== undefined) {
-    if (!DEAL_STAGES.includes(raw.stage as never)) fields.stage = `Must be one of ${DEAL_STAGES.join(', ')}.`
-    else value.stage = raw.stage as DealPayload['stage']
-  } else if (mode === 'create') value.stage = 'lead'
+  if (raw.stage !== undefined && raw.stage !== null && raw.stage !== '') {
+    const stage = typeof raw.stage === 'string' ? raw.stage.trim() : ''
+    if (!/^[a-z][a-z0-9_]{0,39}$/.test(stage)) fields.stage = 'Must be a stage key.'
+    else value.stage = stage
+  }
 
   for (const key of ['companyId', 'contactId'] as const) {
     if (raw[key] === undefined) {
@@ -208,7 +243,13 @@ export function parseDeal(body: unknown, mode: 'create' | 'update'): Parsed<Deal
     else value.closeDate = raw.closeDate
   } else if (mode === 'create') value.closeDate = null
 
+  if (raw.pipelineId !== undefined && raw.pipelineId !== null && raw.pipelineId !== '') {
+    if (typeof raw.pipelineId !== 'string' || raw.pipelineId.length > 64) fields.pipelineId = 'Invalid pipeline.'
+    else value.pipelineId = raw.pipelineId
+  }
+
   parseAssignee(raw, fields, value, mode)
+  parseCustomInput(raw, fields, value, mode)
 
   // Move fields: validated but never mass-assigned elsewhere.
   for (const key of ['afterId', 'beforeId'] as const) {
@@ -303,12 +344,250 @@ export function parseActivity(body: unknown): Parsed<ActivityPayload> {
   }
 }
 
-export function parseWorkspaceName(body: unknown): Parsed<{ name: string }> {
+export function parseWorkspaceName(body: unknown): Parsed<{ name: string; timezone?: string }> {
   const raw = asRecord(body)
   const fields: FieldErrors = {}
   const name = str(raw.name, fields, 'name', { max: 60, required: true })
   if (!name) fields.name ??= 'Required.'
-  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value: { name: name ?? '' } }
+  // Shape only; the route checks that the zone exists (Intl is not readable here).
+  let timezone: string | undefined
+  if (raw.timezone !== undefined) {
+    if (typeof raw.timezone !== 'string' || raw.timezone.length > 64) fields.timezone = 'Invalid timezone.'
+    else timezone = raw.timezone
+  }
+  return Object.keys(fields).length
+    ? { ok: false, fields }
+    : { ok: true, value: timezone ? { name: name ?? '', timezone } : { name: name ?? '' } }
+}
+
+// Custom fields ---------------------------------------------------------------
+
+export type CustomFieldPayload = {
+  entityType: CustomFieldEntity
+  key: string
+  label: string
+  type: CustomFieldType
+  options: string[]
+  required: boolean
+  position: number
+}
+
+export function parseCustomField(body: unknown, mode: 'create' | 'update'): Parsed<Partial<CustomFieldPayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<CustomFieldPayload> = {}
+
+  const label = str(raw.label, fields, 'label', { max: 60, required: mode === 'create' })
+  if (label) value.label = label
+  else if (mode === 'create') fields.label ??= 'Required.'
+
+  if (raw.entityType !== undefined) {
+    if (!CUSTOM_FIELD_ENTITIES.includes(raw.entityType as never)) fields.entityType = 'Must be contact, company or deal.'
+    else value.entityType = raw.entityType as CustomFieldEntity
+  } else if (mode === 'create') fields.entityType = 'Choose contact, company or deal.'
+
+  if (raw.type !== undefined) {
+    if (!CUSTOM_FIELD_TYPES.includes(raw.type as never)) fields.type = `Must be one of ${CUSTOM_FIELD_TYPES.join(', ')}.`
+    else value.type = raw.type as CustomFieldType
+  } else if (mode === 'create') fields.type = 'Choose a field type.'
+
+  const type = value.type
+  if (raw.options !== undefined) {
+    if (!Array.isArray(raw.options)) fields.options = 'Send the options as a list.'
+    else {
+      const options = [...new Set(raw.options.filter((o): o is string => typeof o === 'string').map((o) => o.trim()).filter(Boolean))]
+      if (options.some((o) => o.length > 60)) fields.options = 'Each option must be 60 characters or fewer.'
+      else if (options.length > 50) fields.options = 'At most 50 options.'
+      else value.options = options
+    }
+  }
+  const resolvedType = type ?? 'text'
+  if ((resolvedType === 'select' || resolvedType === 'multiselect') && !(value.options?.length) && !fields.options) {
+    fields.options = 'Select fields need at least one option.'
+  }
+  if (resolvedType !== 'select' && resolvedType !== 'multiselect' && value.options?.length) value.options = []
+
+  if (raw.required !== undefined) {
+    if (typeof raw.required !== 'boolean') fields.required = 'Must be true or false.'
+    else value.required = raw.required
+  } else if (mode === 'create') value.required = false
+
+  if (raw.position !== undefined) {
+    const position = Number(raw.position)
+    if (!Number.isInteger(position) || position < 0 || position > 999) fields.position = 'Must be 0–999.'
+    else value.position = position
+  } else if (mode === 'create') value.position = 0
+
+  // The key is stable and derived from the label: a client cannot choose one that
+  // collides with a reserved column or changes after records were written.
+  if (raw.key !== undefined) {
+    if (typeof raw.key !== 'string' || !/^[a-z][a-z0-9_]{0,39}$/.test(raw.key)) fields.key = 'Use lowercase letters, digits and underscores.'
+    else value.key = raw.key
+  } else if (label) value.key = customKeyFor(label)
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
+}
+
+// Pipelines -------------------------------------------------------------------
+
+export type PipelinePayload = { name: string; isDefault: boolean }
+
+export function parsePipeline(body: unknown, mode: 'create' | 'update'): Parsed<Partial<PipelinePayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<PipelinePayload> = {}
+
+  const name = str(raw.name, fields, 'name', { max: 60, required: mode === 'create' })
+  if (name) value.name = name
+  else if (mode === 'create') fields.name ??= 'Required.'
+
+  if (raw.isDefault !== undefined) {
+    if (typeof raw.isDefault !== 'boolean') fields.isDefault = 'Must be true or false.'
+    else value.isDefault = raw.isDefault
+  }
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
+}
+
+export type PipelineStagePayload = { key: string; label: string; probability: number; position: number; color: string | null }
+
+/** Stages arrive as a whole list: the pipeline's board is replaced in one write. */
+export function parsePipelineStages(body: unknown): Parsed<PipelineStagePayload[]> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  if (!Array.isArray(raw.stages)) return { ok: false, fields: { stages: 'Send the stages as a list.' } }
+  if (raw.stages.length < 2) return { ok: false, fields: { stages: 'A pipeline needs at least two stages.' } }
+  if (raw.stages.length > 12) return { ok: false, fields: { stages: 'At most 12 stages.' } }
+
+  const seen = new Set<string>()
+  const stages: PipelineStagePayload[] = []
+  const entries = raw.stages as unknown[]
+  entries.forEach((entry, index) => {
+    const item = asRecord(entry)
+    const label = typeof item.label === 'string' ? item.label.trim() : ''
+    if (!label || label.length > 40) {
+      fields[`stages.${index}.label`] = 'Enter a stage name (40 characters or fewer).'
+      return
+    }
+    const key = typeof item.key === 'string' && item.key.trim() ? customKeyFor(item.key) : customKeyFor(label)
+    if (seen.has(key)) {
+      fields[`stages.${index}.label`] = 'Two stages cannot have the same name.'
+      return
+    }
+    seen.add(key)
+    const probability = item.probability === undefined ? Math.round((index / Math.max(1, entries.length - 1)) * 100) : Number(item.probability)
+    if (!Number.isFinite(probability) || probability < 0 || probability > 100) {
+      fields[`stages.${index}.probability`] = 'Probability must be 0–100.'
+      return
+    }
+    const color = typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color) ? item.color : null
+    stages.push({ key, label, probability: Math.round(probability), position: index, color })
+  })
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value: stages }
+}
+
+// Web-to-lead forms -----------------------------------------------------------
+
+export const LEAD_FORM_FIELD_TYPES = ['text', 'email', 'tel', 'textarea', 'select'] as const
+
+export type LeadFormPayload = {
+  name: string
+  slug: string
+  fields: { key: string; label: string; type: (typeof LEAD_FORM_FIELD_TYPES)[number]; required: boolean; options?: string[] }[]
+  redirectUrl: string | null
+  honeypot: string
+  active: boolean
+}
+
+export const slugFor = (value: string) =>
+  value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+
+export function parseLeadForm(body: unknown, mode: 'create' | 'update'): Parsed<Partial<LeadFormPayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<LeadFormPayload> = {}
+
+  const name = str(raw.name, fields, 'name', { max: 80, required: mode === 'create' })
+  if (name) {
+    value.name = name
+    value.slug = slugFor(name)
+  } else if (mode === 'create') fields.name ??= 'Required.'
+
+  if (raw.slug !== undefined && raw.slug !== '') {
+    const slug = typeof raw.slug === 'string' ? slugFor(raw.slug) : ''
+    if (slug.length < 2) fields.slug = 'Use at least two characters.'
+    else value.slug = slug
+  }
+  if (mode === 'create' && !value.slug && !fields.slug) fields.slug = 'Enter a form address.'
+
+  if (raw.fields !== undefined) {
+    if (!Array.isArray(raw.fields) || raw.fields.length === 0) fields.fields = 'Add at least one field.'
+    else if (raw.fields.length > 12) fields.fields = 'At most 12 fields.'
+    else {
+      const seen = new Set<string>()
+      const list: LeadFormPayload['fields'] = []
+      raw.fields.forEach((entry, index) => {
+        const item = asRecord(entry)
+        const label = typeof item.label === 'string' ? item.label.trim() : ''
+        if (!label || label.length > 60) {
+          fields.fields = 'Every field needs a label (60 characters or fewer).'
+          return
+        }
+        const type = (typeof item.type === 'string' && LEAD_FORM_FIELD_TYPES.includes(item.type as never) ? item.type : 'text') as LeadFormPayload['fields'][number]['type']
+        const key = typeof item.key === 'string' && item.key ? customKeyFor(item.key) : customKeyFor(label)
+        if (seen.has(key)) {
+          fields.fields = 'Two fields cannot have the same name.'
+          return
+        }
+        seen.add(key)
+        const required = item.required === undefined ? key === 'email' : Boolean(item.required)
+        const options = Array.isArray(item.options)
+          ? [...new Set(item.options.filter((o): o is string => typeof o === 'string').map((o) => o.trim()).filter(Boolean))].slice(0, 50)
+          : undefined
+        if (type === 'select' && !options?.length) {
+          fields.fields = `“${label}” needs at least one option.`
+          return
+        }
+        list.push({ key, label, type, required, ...(type === 'select' ? { options } : {}) })
+        void index
+      })
+      if (!fields.fields) value.fields = list
+    }
+  } else if (mode === 'create') {
+    value.fields = [
+      { key: 'name', label: 'Name', type: 'text', required: true },
+      { key: 'email', label: 'Email', type: 'email', required: true },
+      { key: 'message', label: 'Message', type: 'textarea', required: false },
+    ]
+  }
+
+  if (raw.redirectUrl !== undefined) {
+    if (raw.redirectUrl === null || raw.redirectUrl === '') value.redirectUrl = null
+    else {
+      const url = typeof raw.redirectUrl === 'string' ? raw.redirectUrl.trim() : ''
+      if (!/^https?:\/\/[^\s]+$/i.test(url) || url.length > 500) fields.redirectUrl = 'Use a full http or https URL.'
+      else value.redirectUrl = url
+    }
+  } else if (mode === 'create') value.redirectUrl = null
+
+  if (raw.honeypot !== undefined) {
+    const honeypot = typeof raw.honeypot === 'string' ? raw.honeypot.trim() : ''
+    if (!/^[a-zA-Z][a-zA-Z0-9_]{1,30}$/.test(honeypot)) fields.honeypot = 'Use letters, digits and underscores.'
+    else value.honeypot = honeypot
+  } else if (mode === 'create') value.honeypot = 'company_website'
+
+  if (raw.active !== undefined) {
+    if (typeof raw.active !== 'boolean') fields.active = 'Must be true or false.'
+    else value.active = raw.active
+  } else if (mode === 'create') value.active = true
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
 }
 
 /** Client-side convenience: the first message for a toast. */

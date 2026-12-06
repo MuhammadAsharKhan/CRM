@@ -16,7 +16,14 @@ A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as
 | **Notes / activity** | Typed entries (`note`, `call`, `email`, `meeting`) on contacts and deals; stage changes, record creation and file uploads are logged automatically. |
 | **Files** | Upload up to 10 MB, attach to a contact/deal/company, stream back inline or as a download. Avatars are separate, PNG/JPEG/WebP/GIF up to 4 MB. |
 | **Search** | `Ctrl/⌘ + K` command palette across contacts, companies and deals. |
-| **Settings** | Rename workspace, connection status for database/storage, restore sample data, or delete all workspace data. |
+| **Custom fields** | Owner/admin defines fields per record type (text, number, date, select, multiselect, boolean, required or not); forms render them, detail pages show them, lists filter on them with `cf.<key>=value`. Values live in each record's `custom_data` JSON and are validated against the definitions. |
+| **Pipelines** | Any number of pipelines, each with ordered stages that carry a probability and colour. Deals belong to one pipeline and keep their stage key; the board, list and forecast are per pipeline, and the weighted value is `value × stage probability`. |
+| **Web-to-lead forms** | A public form per lead (name, slug, fields, redirect, honeypot), embedded on any site with an iframe snippet. `GET /f/:slug` renders it (framing allowed); `POST /api/public/forms/:slug` is unauthenticated, IP rate-limited and honeypot-guarded, and creates a contact plus an optional deal while logging a submission. Submissions are listed in Settings. |
+| **CSV import / export** | Import contacts, companies or deals from a CSV up to 2 MB: preview the first ten mapped rows, fix the column mapping, then commit in 50-row batches with a created/skipped/error report. Export any entity to a UTF-8 CSV of the workspace's rows. |
+| **Duplicates + merge** | A scan clusters contacts by exact email, normalised phone and name similarity ≥ 0.85 (bounded Levenshtein over 500 rows), and companies by domain and name. A side-by-side dialog merges secondaries into the primary: children (deals, activities, tasks, files, contacts) move over, blank fields are filled, and the secondaries are deleted. |
+| **Settings** | Rename workspace, manage custom fields, pipelines and lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
+| **Accounts** | Firebase sign-in with Google or email/password, an invitation flow (`/invite/:token`), and a three-step onboarding that names the workspace, picks its timezone, chooses sample data and invites teammates. |
+| **Marketing + demo** | A public landing page at `/`, and `/demo` — a seeded, read-only workspace anyone can browse before signing up. |
 
 ---
 
@@ -52,7 +59,7 @@ npm run migrate      # create/upgrade the local D1 schema (migrations/*.sql)
 bun run dev          # or: npm run dev   → http://localhost:5173
 ```
 
-The Worker attaches the workspace owner (`local-user`, "Alex Morgan") to every request, so the app opens directly into the UI and seeds a sample workspace on first load. There is no sign-in screen and no session to manage.
+Every `/api/*` request must carry a Firebase ID token (`Authorization: Bearer <id token>`); there is no anonymous mode. The Worker verifies the token, keeps the `users` row in step with the provider, and resolves the workspace from `memberships`. First sign-in provisions a personal workspace with sample data. The React app signs in through Firebase (Google or email) and sends that token on every call — see §8.
 
 ### Scripts
 
@@ -137,11 +144,15 @@ Browser (React SPA, TanStack Query)
    ▼
 Cloudflare Worker  (src/worker/index.ts — a Hono app)
    ├─ GET /api/health                               (public)
-   └─ /api/* sub-app: requireUser → requireDb → route
-        requireUser: attach LOCAL_USER + refuse cross-origin mutations
+   ├─ GET /api/invitations/:token                   (public preview)
+   ├─ /api/demo/*                                   (public, read-only demo)
+   └─ /api/* sub-app: requireDb → requireAuth → permission → route
         requireDb:   503 when DB is missing, ensureSchema() once per isolate
-   ├─ D1  (env.DB)      SQL, rows scoped by owner_sub
-   └─ R2  (env.FILES)   objects under <owner_sub>/<uuid>
+        requireAuth: verify Firebase ID token, upsert users, resolve workspace,
+                     refuse cross-origin mutations
+   ├─ D1  (env.DB)      SQL, rows scoped by workspace_id
+   ├─ R2  (env.FILES)   objects under <workspace_id>/<uuid>
+   └─ cron 0 3 * * *    resetDemoWorkspace: clear + reseed /api/demo
    │
    └─ fallback: env.ASSETS.fetch(request)  → SPA (single-page-application routing)
 ```
@@ -154,15 +165,15 @@ Cloudflare Worker  (src/worker/index.ts — a Hono app)
 
 ## 6. Data model
 
-All workspace-owned tables carry `owner_sub` (the legacy workspace owner id) and every query currently filters on it. Ids are UUIDs (`crypto.randomUUID()`); timestamps are epoch milliseconds except `close_date` (ISO `YYYY-MM-DD`).
+Every workspace-owned table carries `workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE`, and every query filters on the id resolved from the caller's membership — never from a header, query string or body. `owner_sub` no longer exists in the schema (migration 0008 removed it). Ids are UUIDs (`crypto.randomUUID()`); timestamps are epoch milliseconds except `close_date` (ISO `YYYY-MM-DD`).
 
-**In transition.** Migrations 0006–0007 (Master Prompt 2, Step 2) add the multi-user shape *alongside* the current one, and Step 3 makes a fresh install provision its `users`, `workspace_records` and `memberships` rows before the first query: `users`, `workspace_records`, `memberships`, `invitations`, `audit_events`, plus `workspace_id`, `assignee_id`, `created_by`/`updated_by` (records), `actor_id` (activities) and `uploaded_by` (files), all backfilled from `owner_sub`. The running code still writes `owner_sub` only, so a record created by the current build has `workspace_id = NULL`; `node scripts/verify-workspace-migration.mjs backfill` repairs that, and Steps 3–4 make the Worker write the column directly. `owner_sub` and the legacy `workspaces` table are dropped by Migration C (0008), which ships only after the verification script passes on a verified release.
+**Migration C (0008) is applied.** `workspace_records` was renamed to `workspaces`, every tenant table was rebuilt without `owner_sub` and with a NOT NULL `workspace_id` plus foreign keys, and the legacy owner-keyed `workspaces` table was dropped. `workspaces.legacy_owner` records where an upgraded workspace came from; it is provenance only and is never read when handling a request. `scripts/verify-workspace-migration.mjs` still snapshots and verifies both shapes (it detects the columns present).
 
-### Multi-user tables (0006–0007)
+### Multi-user tables
 | Table | Purpose |
 | --- | --- |
-| `users` | Identity-provider subject, email, name, picture, `status` (`active`/`deactivated`) |
-| `workspace_records` | Workspace as tenancy key: `id`, `name`, `demo_mode`, `record_visibility`, `seeded_at`, `legacy_owner_sub` (renamed to `workspaces` in Migration C) |
+| `users` | Identity-provider subject (`uid`), email, name, picture, `status` (`active`/`deactivated`) |
+| `workspaces` | Workspace as tenancy key: `id`, `name`, `demo_mode`, `record_visibility`, `timezone` (IANA, drives month boundaries), `seeded_at`, `legacy_owner` |
 | `memberships` | `(workspace_id, user_id)` PK with `role` (`owner`/`admin`/`member`/`viewer`) and `status` |
 | `invitations` | Single-use hashed token, role, expiry, status, inviter/acceptant |
 | `audit_events` | Actor, action, target, JSON metadata, timestamp — admin-only viewer |
@@ -172,34 +183,47 @@ Design, permission matrix and migration/rollback plan: `docs/multiuser-design.md
 ### `workspaces`
 | Column | Type | Notes |
 | --- | --- | --- |
-| `owner_sub` | TEXT PK | |
+| `id` | TEXT PK | `ws-` + hex of the first owner's uid |
 | `name` | TEXT | Editable in Settings |
+| `timezone` | TEXT NOT NULL DEFAULT `'UTC'` | IANA zone; `/overview` buckets wins and the revenue chart on it |
 | `seeded_at` | INTEGER | When sample data was inserted |
 | `created_at` | INTEGER | |
 
 ### `companies`
-`id` PK, `owner_sub`, `name`, `domain`, `industry`, `size`, `location`, `hue` (derived from name, used for the colour mark), `created_at`, `updated_at`.
-Indexes: `(owner_sub, name)`.
+`id` PK, `workspace_id`, `name`, `domain`, `industry`, `size`, `location`, `hue` (derived from name, used for the colour mark), `assignee_id`, `created_by`, `updated_by`, `created_at`, `updated_at`.
+Indexes: `(workspace_id, name)`.
 
 ### `contacts`
-`id` PK, `owner_sub`, `company_id`, `first_name`, `last_name`, `email`, `phone`, `title`, `status` (`lead | active | customer | churned`), `avatar_key` (R2 key), `hue`, `last_activity_at`, `created_at`, `updated_at`.
-Indexes: `(owner_sub, last_activity_at DESC)`, `(owner_sub, company_id)`.
+`id` PK, `workspace_id`, `company_id`, `first_name`, `last_name`, `email`, `phone`, `title`, `status` (`lead | active | customer | churned`), `avatar_key` (R2 key), `hue`, `last_activity_at`, `assignee_id`, `created_by`, `updated_by`, `created_at`, `updated_at`.
+Indexes: `(workspace_id, last_activity_at DESC)`, `(workspace_id, company_id)`, `(workspace_id, last_name, first_name)`.
 
 ### `deals`
-`id` PK, `owner_sub`, `title`, `company_id`, `contact_id`, `value` (integer, whole currency units), `stage` (`lead | qualified | proposal | negotiation | won | lost`), `position` (REAL, orders cards within a stage), `close_date`, `created_at`, `updated_at`.
-Index: `(owner_sub, stage, position)`.
+`id` PK, `workspace_id`, `title`, `company_id`, `contact_id`, `value` (integer, whole currency units), `stage` (a stage *key* of its pipeline; the defaults are `lead | qualified | proposal | negotiation | won | lost`), `pipeline_id`, `position` (REAL, orders cards within a stage), `close_date`, `version` (optimistic-concurrency token), `assignee_id`, `created_by`, `updated_by`, `created_at`, `updated_at`, `custom_data` (JSON text).
+Indexes: `(workspace_id, stage, position)`, `(workspace_id, pipeline_id, stage)`.
+
+### Custom fields, pipelines and lead forms
+
+| Table | Purpose |
+| --- | --- |
+| `custom_fields` | `id`, `workspace_id`, `entity_type` (`contact`/`company`/`deal`), `key` (derived from the label, immutable), `label`, `type` (`text`/`number`/`date`/`select`/`multiselect`/`boolean`), `options` (JSON), `required`, `position`, `created_at`. Unique on `(workspace_id, entity_type, key)` |
+| `pipelines` | `id`, `workspace_id`, `name`, `is_default`, `position`. One default per workspace; it cannot be deleted, and a pipeline that still holds deals cannot be either |
+| `pipeline_stages` | `id`, `pipeline_id`, `workspace_id`, `key`, `label`, `probability` (0–100), `position`, `color`. A stage that still holds deals cannot be removed |
+| `lead_forms` | `id`, `workspace_id`, `name`, `slug` (unique), `fields` (JSON), `redirect_url`, `honeypot`, `active`, `create_deal`, `owner_id`, `created_at` |
+| `lead_form_submissions` | `id`, `workspace_id`, `lead_form_id`, `contact_id`, `payload` (JSON), `created_at` |
+
+`contacts`, `companies` and `deals` carry `custom_data TEXT NOT NULL DEFAULT '{}'`. Migration `0010_depth_features.sql` creates all of this and backfills a default pipeline (with the six shipped stages) and `deals.pipeline_id` for existing workspaces; `SCHEMA_VERSION` is 10.
 
 ### `activities`
-`id` PK, `owner_sub`, `kind` (`note | call | email | meeting | stage | file | created`), `body`, `contact_id`, `deal_id`, `company_id`, `created_at`.
-Indexes on `(owner_sub, created_at DESC)`, `(owner_sub, contact_id, created_at DESC)`, `(owner_sub, deal_id, created_at DESC)`.
+`id` PK, `workspace_id`, `kind` (`note | call | email | meeting | stage | file | created`), `body`, `contact_id`, `deal_id`, `company_id`, `actor_id`, `created_at`.
+Indexes on `(workspace_id, created_at DESC)`, `(workspace_id, contact_id, created_at DESC)`, `(workspace_id, deal_id, created_at DESC)`.
 
 ### `tasks`
-`id` PK, `owner_sub`, `title`, `due_at`, `done_at` (NULL = open), `contact_id`, `deal_id`, `created_at`.
+`id` PK, `workspace_id`, `title`, `due_at`, `done_at` (NULL = open), `contact_id`, `deal_id`, `assignee_id`, `created_by`, `updated_by`, `created_at`.
 
 ### `files`
-`id` PK, `owner_sub`, `key` (R2 object key), `name`, `size`, `mime`, `contact_id`, `deal_id`, `company_id`, `created_at`.
+`id` PK, `workspace_id`, `key` (R2 object key), `name`, `size`, `mime`, `contact_id`, `deal_id`, `company_id`, `uploaded_by`, `created_at`.
 
-**Relationships and deletes:** no foreign keys are declared. Deleting a contact nulls `tasks.contact_id` / `deals.contact_id` and deletes its activities and file rows (plus R2 objects). Deleting a company nulls references on contacts, deals and activities. Deleting a deal does the same for its activities and files.
+**Relationships and deletes:** `workspace_id` is a foreign key to `workspaces` (`ON DELETE CASCADE`) and `company_id`/`contact_id`/`deal_id` reference their tables (`ON DELETE SET NULL`). Deleting a contact nulls `tasks.contact_id` / `deals.contact_id` and deletes its activities and file rows (plus R2 objects). Deleting a company nulls references on contacts, deals and activities. Deleting a deal does the same for its activities and files.
 
 ---
 
@@ -212,16 +236,21 @@ Base path `/api`. All responses are JSON unless a file is streamed. Every `/api/
 | Method | Path | Response |
 | --- | --- | --- |
 | `GET` | `/api/health` | `{ ok, status, appVersion, instanceId, schemaVersion, appliedSchemaVersion, checkedAt, checks }` — no customer data (see §14) |
+| `GET` | `/api/invitations/:token` | Invitation preview: `{ workspaceName, role, email, inviterName, expiresAt }` — the only invitation data an unsigned-in visitor may see |
+| `GET` | `/f/:slug` | A lead form rendered as minimal HTML (embeddable: `frame-ancestors *`, no `X-Frame-Options`); `404` when the form is missing or inactive |
+| `POST` | `/api/public/forms/:slug` | A lead submission (JSON or form-encoded) from any origin and without a token: honeypot field `company_website`, 10 requests/min per IP (`429 rate_limited`), creates a contact (+ optional deal) and a submission row, `404` when inactive |
+| `GET` `POST` … | `/api/demo/*` | The public read-only demo. Same routers as the workspace API mounted under `/api/demo`, resolved to one fixed workspace (`demo_mode = 1`). Every non-`GET` returns `403 read_only_demo`. `GET /api/demo/me` is the demo's own `/me`. |
 
-### Workspace routes (`requireUser` → `requireDb` → `requireWorkspace` → `rateLimit`)
+### Workspace routes (`requireDb` → `requireAuth` → `requirePermission` → `rateLimit`)
 
 Identity comes from one provider (`src/worker/identity.ts`); the workspace comes from the membership table (`src/worker/tenancy.ts`). A fresh install creates its `users`, `workspace_records` and `memberships` rows — and seeds sample data — on the first request, and every write carries `workspace_id`. Client-supplied workspace ids (`X-Workspace-Id`, query strings) are ignored.
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/api/me` | `{ user, workspace: { id, name, role, seededAt }, capabilities }`; the workspace already exists by the time this runs |
+| `GET` | `/api/me` | `{ user, workspace: { id, name, role, seededAt, timezone, onboarded, demoMode }, capabilities }`; the workspace already exists by the time this runs |
+| `POST` | `/api/workspace/provision` | Onboarding: `{ name, timezone?, sampleData?, invites?: [{ email, role }] }`. Renames the resolved workspace, clears it when `sampleData: false` (seeds it when it was never seeded), sets `onboarded_at` and issues the invitations in one call. Owner/admin only |
 | `GET` | `/api/members` | Active members `{ id, name, role, isYou, email? }` — powers assignee pickers and attribution; `email` only for owner/admin |
-| `PATCH` | `/api/workspace` | `{ name }` (≤ 60 chars) |
+| `PATCH` | `/api/workspace` | `{ name, timezone? }` (name ≤ 60 chars, timezone must be IANA) |
 | `POST` | `/api/workspace/reset` | Clears then re-seeds sample data |
 | `DELETE` | `/api/workspace/data` | Deletes every record in the workspace |
 | `GET` | `/api/overview` | KPIs, `revenueSeries` (6 months), `stageTotals`, `recentActivity` (8), `upcomingTasks` (6) |
@@ -247,6 +276,17 @@ Identity comes from one provider (`src/worker/identity.ts`); the workspace comes
 | `POST` `PATCH` `DELETE` | `/api/tasks[/:id]` | `PATCH` accepts `{ done: boolean }` to set/clear `done_at` |
 | `POST` | `/api/activities` | `{ kind, body, contactId?, dealId? }`; bumps `last_activity_at` |
 | `DELETE` | `/api/activities/:id` | |
+| `GET` `POST` | `/api/custom-fields?entity=` | Definitions for the workspace (`{ items }`); create `{ entityType, label, type, options?, required? }`, owner/admin only. `PATCH`/`DELETE /api/custom-fields/:id` also owner/admin; a delete strips the key from every record |
+| `GET` `POST` | `/api/pipelines` | `{ items: Pipeline[] }` with `stages` and a `forecast` (`openCount`, `openValue`, `weightedValue`); create `{ name, stages? }`, owner/admin only |
+| `PATCH` `DELETE` | `/api/pipelines/:id` | Rename/reorder or delete (409 `pipeline_default`, `pipeline_in_use`) |
+| `PUT` | `/api/pipelines/:id/stages` | Replaces the stage list (`{ stages: [{ key?, label, probability, color? }] }`, ≥ 2, unique keys); 409 `stage_in_use` if a removed key still holds deals |
+| `GET` `POST` | `/api/lead-forms` | The workspace's forms (`{ items }`) and their public URLs; create `{ name, slug?, fields?, redirectUrl?, honeypot?, createDeal? }` |
+| `PATCH` `DELETE` | `/api/lead-forms/:id` | Edit (including `active`) or delete a form |
+| `GET` | `/api/lead-forms/:id/submissions` | `{ items: LeadFormSubmission[] }` — the payload, contact and time of each submission |
+| `GET` | `/api/duplicates?entity=contacts\|companies` | `{ entity, scanned, clusters }`; clusters carry `reason` (`email`/`phone`/`domain`/`name`), the shared `key` and `records` (≤ 500 rows scanned) |
+| `POST` | `/api/merge` | `{ entity, primaryId, mergeIds: string[] }` (≤ 20). Moves children, fills blanks, deletes the secondaries and returns `{ merged, primaryId, record }`. Owner/admin or the record owner; a foreign id is `404` |
+| `POST` | `/api/import/contacts\|companies\|deals` | multipart `file` (CSV ≤ 2 MB, ≤ 5,000 rows). Without `commit` it returns `{ columns, mapping, targets, rows (10), total }`; with `commit=1` and a `mapping` JSON it imports in batches of 50 and returns `{ created, skipped, errors: [{ row, message }] }` |
+| `GET` | `/api/export/:entity.csv` | `contacts`, `companies` or `deals` as a UTF-8 CSV of the caller's workspace, with the custom-field columns appended |
 | `POST` | `/api/files` | multipart: `file` + one of `contactId`/`dealId`/`companyId`; ≤ 10 MB |
 | `GET` | `/api/files/:id` | Streams the object; `?download` forces `attachment` |
 | `DELETE` | `/api/files/:id` | Deletes the row and the R2 object |
@@ -265,9 +305,10 @@ Every failure returns one envelope, never cached:
 | --- | --- | --- |
 | `400` | `validation_error`, `invalid_json`, `invalid_assignee`, `cross_workspace_link` | A field failed the shared schema, the body is not JSON, the assignee is not an active member, or a link points outside the workspace |
 | `401` | `unauthenticated` | The identity provider returned no user |
-| `403` | `forbidden`, `access_revoked` | Mutation from a foreign/absent Origin, or a deactivated account/membership |
+| `403` | `forbidden`, `access_revoked`, `read_only_demo` | Mutation from a foreign/absent Origin, a deactivated account/membership, or any write against `/api/demo/*` |
 | `404` | `not_found` | Record not found (or not owned by this workspace) |
-| `409` | `stale_write`, `neighbour_moved`, `invalid_neighbour`, `idempotency_conflict`, `conflict` | Concurrent edit lost the race; the body carries the current record where useful |
+| `409` | `stale_write`, `neighbour_moved`, `invalid_neighbour`, `idempotency_conflict`, `conflict`, `pipeline_default`, `pipeline_in_use`, `stage_in_use` | Concurrent edit lost the race; the body carries the current record where useful. The last three refuse deleting the default pipeline, a pipeline that still holds deals, or a stage that still holds deals |
+| `429` | `rate_limited` | Too many requests (per action, or 10/min per IP on a public lead form); `Retry-After` and `X-RateLimit-*` are set |
 | `413` | `payload_too_large` | Upload over the size limit |
 | `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
 | `503` | `database_missing`, `storage_missing`, `migration_required` | Setup/migration problem; the app renders the setup screen |
@@ -280,20 +321,22 @@ Every failure returns one envelope, never cached:
 
 **Validation** lives in `src/shared/schemas.ts` and is used by the Worker and the forms. Only whitelisted fields are read, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
 
-**Idempotency.** `POST /api/contacts`, `/companies`, `/deals`, `/tasks` and `/activities` accept an `Idempotency-Key` header (8–128 chars, `A-Za-z0-9._:-`). A replay returns the original status and body with `Idempotency-Replayed: true`; a duplicate that arrives while the first is still running gets `409 idempotency_conflict`. Keys are scoped per owner and expire after 24 h.
+**Idempotency.** `POST /api/contacts`, `/companies`, `/deals`, `/tasks` and `/activities` accept an `Idempotency-Key` header (8–128 chars, `A-Za-z0-9._:-`). A replay returns the original status and body with `Idempotency-Replayed: true`; a duplicate that arrives while the first is still running gets `409 idempotency_conflict`. Keys are scoped per workspace and expire after 24 h.
 
 ---
 
 ## 8. Security model
 
-There is no authentication. `requireUser` attaches `LOCAL_USER` (`sub: 'local-user'`) to every request, and that id is the only tenancy boundary.
+**Authentication.** Every `/api/*` request must present `Authorization: Bearer <Firebase ID token>`. `requireAuth` verifies it with `firebase-auth-cloudflare-workers` (audience = `FIREBASE_PROJECT_ID`, issuer `https://securetoken.google.com/<project>`, expiry and `auth_time` checked, Google's public keys cached in `FIREBASE_PUBLIC_JWK_CACHE_KV`), then upserts `users` from `uid`/`email`/`name`/`picture` and resolves the workspace from `memberships`. Missing or invalid token → `401 unauthenticated`; no token is ever inferred from a header, cookie or body. `FIREBASE_AUTH_EMULATOR_HOST` accepts unsigned emulator tokens and is for local development only (the test runner sets it through Cloudflare's local-only `.dev.vars`).
+
+The React app has no sign-in screen yet: it must attach the ID token from the Firebase JS SDK before browser traffic will be accepted. That is the remaining frontend step.
 
 Rules enforced in code:
 
-- **Ownership.** Every statement filters `owner_sub = c.get('user').sub`; ids used in queries come from that user, never from the client.
+- **Tenancy.** Every statement filters `workspace_id = c.get('workspace').id`, resolved from the caller's active membership; ids used in queries come from that resolution, never from the client. Cross-workspace ids answer `404`.
 - **Same-origin mutations.** `requireUser` rejects non-GET/HEAD requests when the `Origin` header is missing or does not match the request origin → `403`.
 - **Private caching.** `privateJson()` and the `requireUser` middleware set `Cache-Control: private, no-store`; file responses do the same (`avatars: private, max-age=300`).
-- **Files addressed by row id.** R2 keys are `<owner_sub>/<uuid>` (avatars `<owner_sub>/avatars/<contactId>/<uuid>`), and a download first looks up the D1 row — a key is never accepted from the client. Responses set `X-Content-Type-Options: nosniff` and a sanitised `Content-Disposition` filename.
+- **Files addressed by row id.** R2 keys are `<workspace_id>/<uuid>` (avatars `<workspace_id>/avatars/<contactId>/<uuid>`), and a download first looks up the D1 row inside the caller's workspace — a key is never accepted from the client. Responses set `X-Content-Type-Options: nosniff` and a sanitised `Content-Disposition` filename.
 - **Input hygiene.** `src/shared/schemas.ts` validates every write (types, lengths, enums, dates) and is shared with the forms; over-long input is rejected, never silently cut; search terms strip `%` and `_`; all SQL is parameterised; only whitelisted fields are readable, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
 - **Security headers.** Every response (HTML, JS, JSON, downloads) carries CSP (`default-src 'self'`, `script-src 'self'` in production, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, COOP/CORP `same-origin`, and HSTS over HTTPS. No CORS headers are emitted and the app sets no cookies.
 - **Rate limiting.** D1 fixed-window counters (`rate_limits`): mutate 300/min, search 120/min, `/api/overview` 60/min, uploads 30/min. Over the limit → `429 rate_limited` with `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`.
@@ -302,20 +345,24 @@ Rules enforced in code:
 - **Vulnerability scan.** `npm run audit` queries OSV for every installed version and fails on HIGH/CRITICAL; `.github/workflows/security.yml` runs typecheck, build and the scan on push/PR.
 - **Runbooks.** `docs/threat-model.md` (T1–T15 with residual risk) and `docs/incident-response.md` (compromise, deletion, failed migration, outage, abuse, backups).
 
-Because anyone who can reach the deployment shares the workspace, treat it as an internal tool. Add real authentication (and keep the `owner_sub` filtering) before exposing it publicly.
+**Invitations.** `POST /api/invitations` (owner/admin) issues a single-use token, stored only as a SHA-256 hash, valid for 7 days; `GET /api/invitations/:token` is public and returns just the workspace name, role and inviter; `POST /api/invitations/:token/accept` requires a verified token whose email matches the invitation. Accepting is deliberately outside the permission matrix so a viewer can accept a promotion.
+
+**Temporary limits.** There is no audit-log viewer yet, and role changes are done in the database. The workspace role matrix (`docs/multiuser-design.md` §5) is enforced for every request.
 
 ---
 
 ## 9. Frontend notes
 
-- **Gate.** `App.tsx`'s `Gate` resolves `/api/me` first: loading → spinner, error/`503` → `SetupNeeded`, success → routed app inside `Shell`.
-- **Routes.** `/`, `/contacts`, `/contacts/:id`, `/companies`, `/companies/:id`, `/deals`, `/tasks`, `/settings`; unknown paths redirect to `/`. The selected deal is a `?deal=<id>` search param so the drawer is shareable.
-- **Server state.** All data comes from `src/app/lib/api.ts`. `api<T>()` prefixes `/api`, sends same-origin credentials, and throws `ApiError` with status/message/code. Mutations run through `useApiMutation(run, invalidates)` which invalidates the listed query keys on success.
+- **Auth.** `src/app/lib/firebase.ts` owns the Firebase web SDK (`initializeApp`, `getAuth`, `GoogleAuthProvider`, `signInWithPopup`, `signInWithEmailAndPassword`, `createUserWithEmailAndPassword`, `signOut`, `onIdTokenChanged`). Config comes from `VITE_FIREBASE_*`; without it `firebaseConfigured` is false and `/auth` explains what is missing instead of crashing. `AuthProvider` (`lib/auth.tsx`) tracks the session; `ready` is false until Firebase reports the restored session, which is what the boot skeleton waits for.
+- **Gate.** `RequireAuth` renders a skeleton while `ready` is false, then redirects to `/auth?next=<path>` when signed out. Inside it, `WorkspaceGate` resolves `/api/me`: loading → skeleton, error/`503` → `SetupNeeded`, `onboarded: false` **and** `role: owner` → `/onboarding`, else the app in `Shell`. An invitee whose new workspace is still being set up is not asked to name it.
+- **Routes.** Public: `/` (landing; redirects signed-in visitors to `/overview`), `/auth`, `/invite/:token`, `/demo/*`. Protected: `/overview`, `/contacts`, `/contacts/:id`, `/companies`, `/companies/:id`, `/deals`, `/tasks`, `/search`, `/settings`, plus `/onboarding`. Unknown paths redirect to `/overview`. The selected deal is a `?deal=<id>` search param so the drawer is shareable.
+- **Server state.** All data comes from `src/app/lib/api.ts`. `api<T>()` prefixes `/api`, attaches `Authorization: Bearer <currentUser.getIdToken()>`, and throws `ApiError` with status/message/code. The retry rule lives in import-free `lib/request.ts`: a `401` refreshes the token once and retries; a second `401` (or one with no refresh available) signs out and sends the browser to `/auth?next=…`. Mutation helpers run through `useApiMutation(run, invalidates)` which invalidates the listed query keys on success.
+- **Demo.** `/demo/*` mounts the same pages against `/api/demo` (the path decides the base, see `lib/nav.ts` for link targets) in its own `QueryClient`, behind a `Demo — sign up to edit` banner. `api()` refuses non-`GET` requests client-side with the same `read_only_demo` error the Worker returns, so a form shows the message instead of appearing to work.
 - **Design tokens.** `src/styles.css` defines the palette, radii, shadows and Inter as `@theme` tokens (`bg`, `surface`, `line`, `fg`, `muted`, `accent`, `success`, `warning`, `danger`, `info`). A global rule applies `corner-shape: squircle`; add `round` for true circles.
 - **Primitives.** `components/ui.tsx` holds Button, Input/Field, Badge, Avatar, CompanyMark, Dialog, Drawer, Menu, Toast, Spinner, Skeleton, EmptyState, PageHeader, ConfirmDialog. Reuse them rather than styling ad hoc.
 - **Code splitting.** Every route in `src/app/pages` is a `React.lazy` import behind one `<Suspense>` in `App.tsx`; the shell and `ui.tsx` stay eager. Entry chunk ~474 kB, route chunks 3–61 kB (see report 10). Shared helpers go in `src/app/lib`, never in a page, or the split collapses.
 - **Query states.** Every page and every overview widget renders loading (`Skeleton`/`Spinner`), empty (`EmptyState`, `compact` inside cards) and failure (`ErrorState`) states. `ErrorState` maps 401/403 to “No access”, 404 to a not-found title, anything else to a retryable “Couldn't load this” with a `Try again` button wired to `refetch`. No page may return `null` while a query is pending or failed.
-- **Keyboard.** `Ctrl/⌘ + K` opens the command palette from anywhere in the shell.
+- **Keyboard.** `Ctrl/⌘ + K` opens the command palette from anywhere in the shell. The sidebar menu holds **Sign out**, which calls `signOut(auth)`, clears the query cache and returns to `/`.
 
 ---
 
@@ -327,7 +374,16 @@ Because anyone who can reach the deployment shares the workspace, treat it as an
 - `assets`: binding `ASSETS`, `not_found_handling: single-page-application`, `run_worker_first: true`
 - `d1_databases`: binding `DB`, database name `crm` — the committed `database_id` is a placeholder
 - `r2_buckets`: binding `FILES`, bucket `crm-files`
+- `kv_namespaces`: `FIREBASE_PUBLIC_JWK_CACHE_KV` — caches Google's signing keys between requests
+- `vars.FIREBASE_PROJECT_ID`: the Firebase project ID tokens must belong to (placeholder committed)
+- `triggers.crons`: `0 3 * * *` — nightly demo reset (`resetDemoWorkspace`)
 - `observability`: enabled
+
+### Browser config (`.env`, see `.env.example`)
+
+`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` come from the Firebase console (Project settings → Your apps). They are public identifiers, not secrets. `VITE_FIREBASE_AUTH_EMULATOR_HOST` is local-only and points the SDK at the Auth emulator. `.env` and `.env.local` are gitignored; `.env.example` is committed.
+
+`FIREBASE_PROJECT_ID` in `wrangler.jsonc` must be the same project. For local development against the emulator, `.dev.vars` carries both `FIREBASE_PROJECT_ID` and `FIREBASE_AUTH_EMULATOR_HOST` — the test runner writes and restores that file itself.
 
 To point the app at real resources:
 
@@ -336,7 +392,7 @@ wrangler d1 create crm            # copy the returned id into wrangler.jsonc
 wrangler r2 bucket create crm-files
 ```
 
-No environment variables are required. Local dev uses Miniflare's on-disk state under `.wrangler/`.
+Local dev keeps Miniflare's state under `.wrangler/`.
 
 ---
 
@@ -355,7 +411,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 82 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 160 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -371,11 +427,24 @@ npm run test:unit # migrations only, no server
 | `tests/pagination.test.mjs` | window + total, `pageSize` cap, negative page, empty page, sorting, filters, board slices, cursors |
 | `tests/ordering.test.mjs` | server-owned positions, stale `409`, invalid neighbour, cross-stage moves, concurrent moves, gap rebalancing |
 | `tests/migration.test.mjs` | unique versions, fresh-database apply, idempotent re-run, seeded rows survive |
-| `tests/migration-legacy.test.mjs` | seeds a pre-migration (`owner_sub`) database, snapshots it, applies 0006/0007, runs the verifier (must pass), then forces a NULL `workspace_id` and expects it to fail |
+| `tests/migration-legacy.test.mjs` | seeds an `owner_sub`-era database, snapshots it, applies 0008, runs the verifier (must pass), then deletes a row and expects the verifier to fail |
+| `tests/migration-0008.test.mjs` | fresh 0001→0008: no `owner_sub` anywhere, `workspace_id` NOT NULL with foreign keys, schema usable |
+| `tests/auth-firebase.test.mjs` | no token / malformed / wrong project / expired → 401; valid token → 200; profile sync; cross-workspace 404 |
+| `tests/invitations.test.mjs` | create, preview, accept, expired, reused, wrong email, role limits |
+| `tests/schema-version.test.mjs` | `SCHEMA_VERSION` equals the highest migration; a stale database is rejected |
+| `tests/timezone.test.mjs` | month boundaries in the workspace timezone, including UTC+14/UTC-8 and DST |
+| `tests/demo.test.mjs` | `/api/demo/me` without a token, real seeded data, every write refused with `read_only_demo`, the demo kept apart from signed-in workspaces, nightly reset replaces rather than appends |
+| `tests/onboarding.test.mjs` | a new workspace starts un-onboarded; `POST /workspace/provision` renames it, keeps or clears sample data, sets `onboarded_at`, issues the invitations, rejects a blank name / bad timezone / >10 invites, and is refused to viewers |
 | `tests/tenancy.test.mjs` | provisioning creates user + workspace + owner membership, the seed path leaves no row unowned, provisioning is idempotent, upgraded workspaces are adopted without reseeding, deactivated users are refused |
+| `tests/request.test.mjs` | the API client's 401 rule: refresh once and retry with the new token, a second 401 ends the session, no retry without a refreshed token, error codes/fields surfaced, 204 handled |
 | `tests/workspace.test.mjs` | `/me` reports the resolved workspace and role; `X-Workspace-Id` and query hints cannot change scope |
 | `tests/permissions.test.mjs` | the full 4 × 10 role/action matrix, ownership rules, `uploaded_by`/`actor_id` ownership, `assigned` visibility |
 | `tests/ownership.test.mjs` | the real Worker run in-process (bundled + SQLite shim): one of every record type lands with a workspace and attribution, member deletes only own/assigned, viewer read-only, owner-only destructive actions |
+| `tests/custom-fields.test.mjs` | definitions are owner/admin only and unique per entity; values validate against type/options/required; unknown keys are refused; `cf.<key>` list filters; another workspace neither sees the definition nor may use the key |
+| `tests/pipelines.test.mjs` | the seeded default pipeline; a second pipeline with its own stages; deals isolated per pipeline and refused an unknown stage; weighted forecast follows stage probability; default/used pipelines and in-use stages refuse deletion; cross-workspace isolation; owner/admin only |
+| `tests/forms.test.mjs` | form creation with a slug and default fields, the embeddable `/f/:slug` page; a public submission creates a contact, a deal and a submission row; honeypot writes nothing; missing fields 400; 10/min per IP → 429; inactive form 404; cross-workspace isolation; unique slug |
+| `tests/import-export.test.mjs` | preview reads the header, guesses the mapping and shows ten rows without writing; a 100-row commit; invalid rows skipped with row numbers; empty/headerless CSV rejected; export contains only the caller's rows; viewer refused |
+| `tests/merge.test.mjs` | email and name clusters, a non-duplicate stays out; merge moves deals/activities/tasks/files, fills blanks, keeps primary values, deletes secondaries and clears the cluster; company merge moves contacts; invalid and cross-workspace merges refused; members may only merge records they created |
 | `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned, `/members` (active only, emails hidden from members) |
 
 Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.

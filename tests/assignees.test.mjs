@@ -117,11 +117,11 @@ test('a link to another workspace is refused with cross_workspace_link', async (
   const h = await createHarness()
   const me = await h.me()
   h.db.sqlite
-    .prepare(`INSERT INTO workspace_records (id, name, demo_mode, record_visibility, created_at, legacy_owner_sub) VALUES ('ws-other', 'Other', 0, 'all', 1, 'other-owner')`)
+    .prepare(`INSERT INTO workspaces (id, name, demo_mode, record_visibility, timezone, created_at, legacy_owner) VALUES ('ws-other', 'Other', 0, 'all', 'UTC', 1, 'other-owner')`)
     .run()
   h.db.sqlite
     .prepare(
-      `INSERT INTO companies (id, owner_sub, workspace_id, name, hue, created_at, updated_at) VALUES ('co-other', 'other-owner', 'ws-other', 'Foreign Co', 1, 1, 1)`,
+      `INSERT INTO companies (id, workspace_id, name, hue, created_at, updated_at) VALUES ('co-other', 'ws-other', 'Foreign Co', 1, 1, 1)`,
     )
     .run()
 
@@ -149,8 +149,8 @@ test('a member may edit only what they created or are assigned', async () => {
 
   h.db.sqlite
     .prepare(
-      `INSERT INTO contacts (id, owner_sub, workspace_id, first_name, last_name, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
-       VALUES ('stranger-contact', 'local-user', ?, 'Stranger', '', 'lead', 3, 1, 'someone-else', 'someone-else', 1, 1)`,
+      `INSERT INTO contacts (id, workspace_id, first_name, last_name, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
+       VALUES ('stranger-contact', ?, 'Stranger', '', 'lead', 3, 1, 'someone-else', 'someone-else', 1, 1)`,
     )
     .run(me.workspace.id)
 

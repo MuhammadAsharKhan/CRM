@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const persist = mkdtempSync(join(tmpdir(), 'crm-migrate-test-'))
-const dbDir = join(persist, 'v3')
 
 after(() => rmSync(persist, { recursive: true, force: true }))
 
 const wranglerBin = join(root, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
+// Expected counts follow the migrations folder, so adding one does not pin this
+// test to a release number.
+const MIGRATION_COUNT = readdirSync(join(root, 'migrations')).filter((file) => file.endsWith('.sql')).length
 
 function run(args) {
   // No shell: the SQL argument contains spaces and quotes that a shell would split.
@@ -38,7 +40,7 @@ function query(sql) {
 test('every migration file has a unique, ordered version', () => {
   const files = readdirSync(join(root, 'migrations')).filter((file) => file.endsWith('.sql')).sort()
   const versions = files.map((file) => Number(file.slice(0, 4)))
-  assert.ok(versions.length >= 7, 'expected the full migration set')
+  assert.ok(versions.length >= 8, 'expected the full migration set')
   assert.deepEqual(versions, [...new Set(versions)], 'versions are unique')
   assert.deepEqual(versions, [...versions].sort((a, b) => a - b), 'filenames sort in version order')
 })
@@ -46,12 +48,12 @@ test('every migration file has a unique, ordered version', () => {
 test('migrating a fresh database creates the schema and records every version', () => {
   const first = migrate()
   assert.equal(first.status, 0, first.stderr)
-  assert.match(first.stdout, /Applied 7 migration\(s\)/)
+  assert.match(first.stdout, new RegExp(`Applied ${MIGRATION_COUNT} migration\\(s\\)`))
 
   const versions = query('SELECT version FROM schema_migrations ORDER BY version')
   assert.deepEqual(
     versions.map((row) => row.version),
-    [1, 2, 3, 4, 5, 6, 7],
+    Array.from({ length: MIGRATION_COUNT }, (_, index) => index + 1),
   )
 
   const tables = query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((row) => row.name)
@@ -69,7 +71,6 @@ test('migrating a fresh database creates the schema and records every version', 
     'schema_migrations',
     'tasks',
     'users',
-    'workspace_records',
     'workspaces',
   ]) {
     assert.ok(tables.includes(table), `missing table ${table} (have ${tables.join(', ')})`)
@@ -77,7 +78,6 @@ test('migrating a fresh database creates the schema and records every version', 
 
   const indexes = query("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").map((row) => row.name)
   assert.ok(indexes.length >= 5, `expected the performance indexes, found ${indexes.length}`)
-  void dbDir
 })
 
 test('re-running migrations is a no-op', () => {
@@ -86,12 +86,14 @@ test('re-running migrations is a no-op', () => {
   assert.match(second.stdout, /Schema up to date/)
 
   const versions = query('SELECT version FROM schema_migrations')
-  assert.equal(versions.length, 7, 'no version applied twice')
+  assert.equal(versions.length, MIGRATION_COUNT, 'no version applied twice')
 })
 
 test('a seeded copy keeps its rows after another migrate run', () => {
+  const workspaceId = `ws-mig-${Date.now()}`
   const companyId = `mig-${Date.now()}`
-  d1(`INSERT INTO companies (id, owner_sub, name, hue, created_at, updated_at) VALUES ('${companyId}', 'local-user', 'Migration Test Co', 1, 1, 1)`)
+  d1(`INSERT INTO workspaces (id, name, created_at) VALUES ('${workspaceId}', 'Migration Test', 1)`)
+  d1(`INSERT INTO companies (id, workspace_id, name, hue, created_at, updated_at) VALUES ('${companyId}', '${workspaceId}', 'Migration Test Co', 1, 1, 1)`)
 
   assert.equal(migrate().status, 0)
   const rows = query(`SELECT name FROM companies WHERE id = '${companyId}'`)

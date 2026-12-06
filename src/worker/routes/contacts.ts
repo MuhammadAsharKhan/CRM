@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { fail, idempotent, readJson } from '../http'
 import { privateJson } from '../auth'
 import { assigneeFilter, hasForeignLink, invalidAssignee } from '../assignment'
+import { checkCustomData, customFieldDefinitions, customFilterSql, mergeCustomData } from '../custom-fields'
 import { forbidRecord } from '../permissions'
 import { bulkAssign } from './assign'
 import { ACTIVITY_SELECT, CONTACT_SELECT, DEAL_SELECT, hueFor, id, mapActivity, mapContact, mapDeal, mapFile, now } from '../db'
@@ -15,15 +16,16 @@ export const contacts = new Hono<AppContext>()
 
 contacts.get('/', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const q = (c.req.query('q') ?? '').trim()
   const status = c.req.query('status')
   const companyId = c.req.query('companyId')
   const sort = c.req.query('sort') === 'name' ? 'c.last_name ASC, c.first_name ASC' : 'c.last_activity_at DESC'
-  const paging = readPaging(new URL(c.req.url).searchParams)
+  const params = new URL(c.req.url).searchParams
+  const paging = readPaging(params)
 
-  const where: string[] = ['c.owner_sub = ?']
-  const binds: unknown[] = [owner]
+  const where: string[] = ['c.workspace_id = ?']
+  const binds: unknown[] = [workspaceId]
   if (q) {
     where.push(`(c.first_name || ' ' || c.last_name LIKE ? OR c.email LIKE ? OR co.name LIKE ?)`)
     const like = `%${q.replace(/[%_]/g, '')}%`
@@ -42,10 +44,18 @@ contacts.get('/', async (c) => {
     where.push(assignee.sql)
     if (assignee.bind) binds.push(assignee.bind)
   }
+  // `?cf.<key>=value` filters on a workspace-defined field. Only defined keys
+  // become SQL, and every value is bound.
+  const definitions = await customFieldDefinitions(db, workspaceId, 'contact')
+  for (const predicate of customFilterSql(definitions, 'contact', params, 'c')) {
+    where.push(predicate.sql)
+    binds.push(predicate.bind)
+  }
+
   const clause = where.join(' AND ')
   const [rows, count] = await db.batch([
     db.prepare(`${CONTACT_SELECT} WHERE ${clause} ORDER BY ${sort} LIMIT ? OFFSET ?`).bind(...binds, paging.pageSize, paging.offset),
-    db.prepare(`SELECT COUNT(*) AS n FROM contacts c LEFT JOIN companies co ON co.id = c.company_id AND co.owner_sub = c.owner_sub WHERE ${clause}`).bind(...binds),
+    db.prepare(`SELECT COUNT(*) AS n FROM contacts c LEFT JOIN companies co ON co.id = c.company_id AND co.workspace_id = c.workspace_id WHERE ${clause}`).bind(...binds),
   ])
   const total = Number((count.results[0] as { n: number }).n)
   return privateJson(c, {
@@ -54,6 +64,7 @@ contacts.get('/', async (c) => {
     page: paging.page,
     pageSize: paging.pageSize,
     hasMore: paging.offset + rows.results.length < total,
+    customFields: definitions,
   })
 })
 
@@ -62,14 +73,14 @@ contacts.post('/assign', (c) => bulkAssign(c, 'contacts'))
 
 contacts.get('/:id', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const contactId = c.req.param('id')
   const [row, activities, deals, files, activityCount] = await db.batch([
-    db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId),
-    db.prepare(`${ACTIVITY_SELECT} WHERE a.owner_sub = ? AND a.contact_id = ? ORDER BY a.created_at DESC LIMIT 50`).bind(owner, contactId),
-    db.prepare(`${DEAL_SELECT} WHERE d.owner_sub = ? AND d.contact_id = ? ORDER BY d.updated_at DESC`).bind(owner, contactId),
-    db.prepare(`SELECT * FROM files WHERE owner_sub = ? AND contact_id = ? ORDER BY created_at DESC`).bind(owner, contactId),
-    db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId),
+    db.prepare(`${CONTACT_SELECT} WHERE c.workspace_id = ? AND c.id = ?`).bind(workspaceId, contactId),
+    db.prepare(`${ACTIVITY_SELECT} WHERE a.workspace_id = ? AND a.contact_id = ? ORDER BY a.created_at DESC LIMIT 50`).bind(workspaceId, contactId),
+    db.prepare(`${DEAL_SELECT} WHERE d.workspace_id = ? AND d.contact_id = ? ORDER BY d.updated_at DESC`).bind(workspaceId, contactId),
+    db.prepare(`SELECT * FROM files WHERE workspace_id = ? AND contact_id = ? ORDER BY created_at DESC`).bind(workspaceId, contactId),
+    db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId),
   ])
   const contact = row.results[0]
   if (!contact) return fail(c, 'not_found', 'Not found.', 404)
@@ -79,12 +90,14 @@ contacts.get('/:id', async (c) => {
     activityTotal: Number((activityCount.results[0] as { n: number }).n),
     deals: (deals.results as Record<string, unknown>[]).map(mapDeal),
     files: (files.results as Record<string, unknown>[]).map(mapFile),
+    customFields: await customFieldDefinitions(db, workspaceId, 'contact'),
   })
 })
 
 contacts.post('/', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const userId = c.get('identity').userId
+  const workspaceId = c.get('workspace').id
   const json = await readJson(c)
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseContact(json.body, 'create')
@@ -92,12 +105,13 @@ contacts.post('/', async (c) => {
   const body = parsed.value
   const firstName = body.firstName ?? ''
   const lastName = body.lastName ?? ''
-  const workspaceId = c.get('workspace').id
   const deniedAssignee = await invalidAssignee(c, body.assigneeId)
   if (deniedAssignee) return deniedAssignee
-  if (body.companyId && (await hasForeignLink(c.get('db'), workspaceId, [{ table: 'companies', id: body.companyId }]))) {
+  if (body.companyId && (await hasForeignLink(db, workspaceId, [{ table: 'companies', id: body.companyId }]))) {
     return fail(c, 'cross_workspace_link', 'That company belongs to another workspace.', 400)
   }
+  const custom = await checkCustomData(db, workspaceId, 'contact', body.customData ?? {})
+  if (!custom.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, custom.fields)
 
   const result = await idempotent(c, 'contacts.create', async () => {
     const contactId = id()
@@ -105,13 +119,12 @@ contacts.post('/', async (c) => {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO contacts (id, owner_sub, workspace_id, company_id, assignee_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
+          `INSERT INTO contacts (id, workspace_id, company_id, assignee_id, first_name, last_name, email, phone, title, status, hue, last_activity_at, custom_data, created_by, updated_by, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           contactId,
-          owner,
-          c.get('workspace').id,
+          workspaceId,
           body.companyId ?? null,
           body.assigneeId ?? null,
           firstName,
@@ -122,19 +135,20 @@ contacts.post('/', async (c) => {
           body.status ?? 'lead',
           hueFor(firstName + lastName),
           t,
-          owner,
-          owner,
+          JSON.stringify(custom.value),
+          userId,
+          userId,
           t,
           t,
         ),
       db
         .prepare(
-          `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, company_id, actor_id, created_at)
-           VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?)`,
+          `INSERT INTO activities (id, workspace_id, kind, body, contact_id, company_id, actor_id, created_at)
+           VALUES (?, ?, 'created', ?, ?, ?, ?, ?)`,
         )
-        .bind(id(), owner, c.get('workspace').id, 'Contact created', contactId, body.companyId ?? null, owner, t),
+        .bind(id(), workspaceId, 'Contact created', contactId, body.companyId ?? null, userId, t),
     ])
-    const row = await db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId).first()
+    const row = await db.prepare(`${CONTACT_SELECT} WHERE c.workspace_id = ? AND c.id = ?`).bind(workspaceId, contactId).first()
     return { status: 201, body: { contact: mapContact(row as Record<string, unknown>) } }
   })
   if (result.replayed) c.header('Idempotency-Replayed', 'true')
@@ -143,22 +157,31 @@ contacts.post('/', async (c) => {
 
 contacts.patch('/:id', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const userId = c.get('identity').userId
+  const workspaceId = c.get('workspace').id
   const contactId = c.req.param('id')
   const json = await readJson(c)
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseContact(json.body, 'update')
   if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
   const input = parsed.value
-  const existing = await db.prepare(`SELECT * FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<Record<string, unknown>>()
+  const existing = await db.prepare(`SELECT * FROM contacts WHERE workspace_id = ? AND id = ?`).bind(workspaceId, contactId).first<Record<string, unknown>>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
   const deniedEdit = forbidRecord(c, 'update', existing)
   if (deniedEdit) return deniedEdit
   const deniedAssignee = await invalidAssignee(c, input.assigneeId)
   if (deniedAssignee) return deniedAssignee
-  if (input.companyId && (await hasForeignLink(db, c.get('workspace').id, [{ table: 'companies', id: input.companyId }]))) {
+  if (input.companyId && (await hasForeignLink(db, workspaceId, [{ table: 'companies', id: input.companyId }]))) {
     return fail(c, 'cross_workspace_link', 'That company belongs to another workspace.', 400)
   }
+
+  let customJson = JSON.stringify(existing.custom_data ?? '{}')
+  if (input.customData !== undefined) {
+    const custom = await checkCustomData(db, workspaceId, 'contact', input.customData)
+    if (!custom.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, custom.fields)
+    customJson = JSON.stringify(mergeCustomData(existing.custom_data, custom.value))
+  }
+
   const merged = {
     firstName: input.firstName ?? (existing.first_name as string),
     lastName: input.lastName ?? (existing.last_name as string),
@@ -172,8 +195,8 @@ contacts.patch('/:id', async (c) => {
   if (!merged.firstName) return fail(c, 'validation_error', 'First name is required.', 400, { firstName: 'Required.' })
   await db
     .prepare(
-      `UPDATE contacts SET first_name = ?, last_name = ?, email = ?, phone = ?, title = ?, status = ?, company_id = ?, assignee_id = ?, updated_by = ?, updated_at = ?
-       WHERE owner_sub = ? AND id = ?`,
+      `UPDATE contacts SET first_name = ?, last_name = ?, email = ?, phone = ?, title = ?, status = ?, company_id = ?, assignee_id = ?, custom_data = ?, updated_by = ?, updated_at = ?
+       WHERE workspace_id = ? AND id = ?`,
     )
     .bind(
       merged.firstName,
@@ -184,35 +207,36 @@ contacts.patch('/:id', async (c) => {
       merged.status,
       merged.companyId,
       merged.assigneeId,
-      c.get('identity').userId,
+      customJson,
+      userId,
       now(),
-      owner,
+      workspaceId,
       contactId,
     )
     .run()
-  const row = await db.prepare(`${CONTACT_SELECT} WHERE c.owner_sub = ? AND c.id = ?`).bind(owner, contactId).first()
+  const row = await db.prepare(`${CONTACT_SELECT} WHERE c.workspace_id = ? AND c.id = ?`).bind(workspaceId, contactId).first()
   return privateJson(c, { contact: mapContact(row as Record<string, unknown>) })
 })
 
 contacts.delete('/:id', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const contactId = c.req.param('id')
   const existing = await db
-    .prepare(`SELECT created_by, assignee_id FROM contacts WHERE owner_sub = ? AND id = ?`)
-    .bind(owner, contactId)
+    .prepare(`SELECT created_by, assignee_id FROM contacts WHERE workspace_id = ? AND id = ?`)
+    .bind(workspaceId, contactId)
     .first<{ created_by: string | null; assignee_id: string | null }>()
   if (existing) {
     const denied = forbidRecord(c, 'delete', existing)
     if (denied) return denied
   }
-  const keys = await db.prepare(`SELECT key FROM files WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId).all<{ key: string }>()
+  const keys = await db.prepare(`SELECT key FROM files WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId).all<{ key: string }>()
   await db.batch([
-    db.prepare(`DELETE FROM files WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId),
-    db.prepare(`DELETE FROM activities WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId),
-    db.prepare(`UPDATE tasks SET contact_id = NULL WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId),
-    db.prepare(`UPDATE deals SET contact_id = NULL WHERE owner_sub = ? AND contact_id = ?`).bind(owner, contactId),
-    db.prepare(`DELETE FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId),
+    db.prepare(`DELETE FROM files WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId),
+    db.prepare(`DELETE FROM activities WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId),
+    db.prepare(`UPDATE tasks SET contact_id = NULL WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId),
+    db.prepare(`UPDATE deals SET contact_id = NULL WHERE workspace_id = ? AND contact_id = ?`).bind(workspaceId, contactId),
+    db.prepare(`DELETE FROM contacts WHERE workspace_id = ? AND id = ?`).bind(workspaceId, contactId),
   ])
   if (c.env.FILES && keys.results.length) await c.env.FILES.delete(keys.results.map((r) => r.key))
   return privateJson(c, { ok: true })

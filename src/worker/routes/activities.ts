@@ -15,7 +15,7 @@ export const activities = new Hono<AppContext>()
 // this is how the UI asks for the rest.
 activities.get('/', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const params = new URL(c.req.url).searchParams
   const contactId = params.get('contactId')
   const dealId = params.get('dealId')
@@ -24,8 +24,8 @@ activities.get('/', async (c) => {
     return fail(c, 'validation_error', 'Filter by contactId, dealId or companyId.', 400)
   }
   const paging = readPaging(params, 50)
-  const where = ['a.owner_sub = ?']
-  const binds: unknown[] = [owner]
+  const where = ['a.workspace_id = ?']
+  const binds: unknown[] = [workspaceId]
   if (contactId) {
     where.push('a.contact_id = ?')
     binds.push(contactId)
@@ -57,7 +57,8 @@ activities.get('/', async (c) => {
 
 activities.post('/', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const userId = c.get('identity').userId
+  const workspaceId = c.get('workspace').id
   const json = await readJson(c)
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseActivity(json.body)
@@ -69,16 +70,16 @@ activities.post('/', async (c) => {
     const activityId = id()
     let companyId: string | null = null
     if (contactId) {
-      const contact = await db.prepare(`SELECT company_id FROM contacts WHERE owner_sub = ? AND id = ?`).bind(owner, contactId).first<{ company_id: string | null }>()
+      const contact = await db.prepare(`SELECT company_id FROM contacts WHERE workspace_id = ? AND id = ?`).bind(workspaceId, contactId).first<{ company_id: string | null }>()
       if (!contact) return { status: 404, body: { error: 'not_found', message: 'Not found.' } }
       companyId = contact.company_id
     } else if (dealId) {
-      const deal = await db.prepare(`SELECT company_id FROM deals WHERE owner_sub = ? AND id = ?`).bind(owner, dealId).first<{ company_id: string | null }>()
+      const deal = await db.prepare(`SELECT company_id FROM deals WHERE workspace_id = ? AND id = ?`).bind(workspaceId, dealId).first<{ company_id: string | null }>()
       if (!deal) return { status: 404, body: { error: 'not_found', message: 'Not found.' } }
       companyId = deal.company_id
     }
     if (
-      await hasForeignLink(db, c.get('workspace').id, [
+      await hasForeignLink(db, workspaceId, [
         { table: 'contacts', id: contactId },
         { table: 'deals', id: dealId },
       ])
@@ -88,14 +89,14 @@ activities.post('/', async (c) => {
     const statements = [
       db
         .prepare(
-          `INSERT INTO activities (id, owner_sub, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO activities (id, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(activityId, owner, c.get('workspace').id, kind, body, contactId, dealId, companyId, owner, t),
+        .bind(activityId, workspaceId, kind, body, contactId, dealId, companyId, userId, t),
     ]
-    if (contactId) statements.push(db.prepare(`UPDATE contacts SET last_activity_at = ? WHERE owner_sub = ? AND id = ?`).bind(t, owner, contactId))
+    if (contactId) statements.push(db.prepare(`UPDATE contacts SET last_activity_at = ? WHERE workspace_id = ? AND id = ?`).bind(t, workspaceId, contactId))
     await db.batch(statements)
-    const row = await db.prepare(`${ACTIVITY_SELECT} WHERE a.owner_sub = ? AND a.id = ?`).bind(owner, activityId).first()
+    const row = await db.prepare(`${ACTIVITY_SELECT} WHERE a.workspace_id = ? AND a.id = ?`).bind(workspaceId, activityId).first()
     return { status: 201, body: { activity: mapActivity(row as Record<string, unknown>) } }
   })
   if (result.replayed) c.header('Idempotency-Replayed', 'true')
@@ -104,16 +105,16 @@ activities.post('/', async (c) => {
 
 activities.delete('/:id', async (c) => {
   const db = c.get('db')
-  const owner = c.get('user').sub
+  const workspaceId = c.get('workspace').id
   const activityId = c.req.param('id')
   const existing = await db
-    .prepare(`SELECT actor_id FROM activities WHERE owner_sub = ? AND id = ?`)
-    .bind(owner, activityId)
+    .prepare(`SELECT actor_id FROM activities WHERE workspace_id = ? AND id = ?`)
+    .bind(workspaceId, activityId)
     .first<{ actor_id: string | null }>()
   if (existing) {
     const denied = forbidRecord(c, 'delete', existing)
     if (denied) return denied
   }
-  await db.prepare(`DELETE FROM activities WHERE owner_sub = ? AND id = ?`).bind(owner, activityId).run()
+  await db.prepare(`DELETE FROM activities WHERE workspace_id = ? AND id = ?`).bind(workspaceId, activityId).run()
   return privateJson(c, { ok: true })
 })

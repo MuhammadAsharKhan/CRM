@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 
-import { BASE, api, cleanup, createContact, pngBytes, textBytes, track, upload } from './support.mjs'
+import { BASE, api, cleanup, createContact, currentAuthHeaders, pngBytes, textBytes, track, upload } from './support.mjs'
 
 after(cleanup)
 
+// Downloads go through raw fetch, because they return bytes rather than JSON —
+// so the ID token has to be attached by hand, exactly as a browser would.
 async function download(fileId, query = '') {
-  return fetch(`${BASE}/api/files/${fileId}${query}`)
+  return fetch(`${BASE}/api/files/${fileId}${query}`, { headers: currentAuthHeaders() })
 }
 
 test('a real PNG is stored as an image and may render inline', async () => {

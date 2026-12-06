@@ -7,6 +7,7 @@ import { activityIcon } from '../lib/activity'
 import { api, useApiMutation, useMe, useOverview } from '../lib/api'
 import { cx } from '../lib/cx'
 import { dueLabel, money, relativeTime } from '../lib/format'
+import { useHref } from '../lib/nav'
 import { DEAL_STAGES } from '../../shared/types'
 
 const stageTone: Record<string, string> = {
@@ -21,6 +22,7 @@ const stageTone: Record<string, string> = {
 export function Overview() {
   const { data, isLoading, error, refetch } = useOverview()
   const { data: me } = useMe()
+  const href = useHref()
   const toggle = useApiMutation((input: { id: string; done: boolean }) => api(`/tasks/${input.id}`, { method: 'PATCH', json: { done: input.done } }), ['overview', 'tasks'])
 
   const hour = new Date().getHours()
@@ -98,7 +100,7 @@ export function Overview() {
         <Card className="p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-semibold">By stage</h2>
-            <Link to="/deals" className="text-[12.5px] text-muted hover:text-fg">
+            <Link to={href('/deals')} className="text-[12.5px] text-muted hover:text-fg">
               Open board
             </Link>
           </div>
@@ -127,7 +129,7 @@ export function Overview() {
         <Card className="p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-semibold">Recent activity</h2>
-            <Link to="/contacts" className="text-[12.5px] text-muted hover:text-fg">
+            <Link to={href('/contacts')} className="text-[12.5px] text-muted hover:text-fg">
               All contacts
             </Link>
           </div>
@@ -149,13 +151,13 @@ export function Overview() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[13.5px]">
                       {a.contactName && (
-                        <Link to={`/contacts/${a.contactId}`} className="font-medium hover:underline">
+                        <Link to={href(`/contacts/${a.contactId}`)} className="font-medium hover:underline">
                           {a.contactName}
                         </Link>
                       )}
                       {a.contactName && a.dealTitle && <span className="text-faint"> on </span>}
                       {a.dealTitle && (
-                        <Link to={`/deals?deal=${a.dealId}`} className="font-medium hover:underline">
+                        <Link to={href(`/deals?deal=${a.dealId}`)} className="font-medium hover:underline">
                           {a.dealTitle}
                         </Link>
                       )}
@@ -172,7 +174,7 @@ export function Overview() {
         <Card className="p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-semibold">Up next</h2>
-            <Link to="/tasks" className="text-[12.5px] text-muted hover:text-fg">
+            <Link to={href('/tasks')} className="text-[12.5px] text-muted hover:text-fg">
               All tasks
             </Link>
           </div>

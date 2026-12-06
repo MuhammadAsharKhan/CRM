@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { applyMigrations, d1FromSqlite } from './d1.mjs'
+import { DEFAULT_USER, TEST_EMULATOR_HOST, TEST_PROJECT_ID, makeIdToken } from './token.mjs'
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 export const ORIGIN = 'http://crm.test'
@@ -57,7 +58,8 @@ class MemoryBucket {
 
 export async function createHarness() {
   const file = await bundleWorker()
-  const { default: app } = await import(pathToFileURL(file).href)
+  const { default: worker } = await import(pathToFileURL(file).href)
+  const app = worker
   const db = d1FromSqlite()
   applyMigrations(db, join(root, 'migrations'))
   const bucket = new MemoryBucket()
@@ -66,11 +68,23 @@ export async function createHarness() {
     FILES: bucket,
     ASSETS: { fetch: async () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }) },
     INSTANCE_ID: 'test',
+    // Emulator mode: the same verification code path, without fetching keys.
+    FIREBASE_PROJECT_ID: TEST_PROJECT_ID,
+    FIREBASE_AUTH_EMULATOR_HOST: TEST_EMULATOR_HOST,
   }
   const executionCtx = { waitUntil() {}, passThroughOnException() {} }
 
+  let caller = DEFAULT_USER
+
+  /** Switch the account subsequent requests act as. */
+  function actAs(user) {
+    caller = user
+    return caller
+  }
+
   async function request(path, init = {}) {
-    const { json, headers, body, ...rest } = init
+    const { json, headers, body, token, ...rest } = init
+    const authorization = token === null ? {} : { authorization: `Bearer ${token ?? makeIdToken(caller)}` }
     const response = await app.fetch(
       new Request(`${ORIGIN}/api${path}`, {
         ...rest,
@@ -78,6 +92,7 @@ export async function createHarness() {
           origin: ORIGIN,
           accept: 'application/json',
           ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...authorization,
           ...(headers ?? {}),
         },
         body: json !== undefined ? JSON.stringify(json) : body,
@@ -107,12 +122,12 @@ export async function createHarness() {
 
   /** Changes the signed-in user's role in this workspace. */
   function setRole(role) {
-    db.sqlite.prepare(`UPDATE memberships SET role = ? WHERE user_id = 'local-user'`).run(role)
+    db.sqlite.prepare(`UPDATE memberships SET role = ? WHERE user_id = ?`).run(role, caller.uid)
   }
 
   const me = async () => (await request('/me')).body
 
-  return { app, db, bucket, request, upload, sql, one, setRole, me, env }
+  return { app, worker, db, bucket, env, request, upload, sql, one, setRole, me, actAs, caller: () => caller }
 }
 
 /** A real 1×1 PNG, so magic-byte sniffing sees an image. */

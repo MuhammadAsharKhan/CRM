@@ -89,9 +89,19 @@ function metrics(column, key) {
 }
 
 function snapshot(outPath) {
-  const owners = query('SELECT owner_sub, name FROM workspaces ORDER BY owner_sub')
-  const data = { createdAt: new Date().toISOString(), shape: 'owner_sub', totals: {}, workspaces: {} }
-  for (const owner of owners) data.workspaces[owner.owner_sub] = { name: owner.name, ...metrics('owner_sub', owner.owner_sub) }
+  // 0001–0007 store the tenancy key as owner_sub; 0008 replaces it with
+  // workspace_id, so the snapshot keys by the workspace's legacy owner either way.
+  const legacyShape = hasColumn('companies', 'owner_sub')
+  const owners = legacyShape
+    ? query('SELECT owner_sub, name FROM workspaces ORDER BY owner_sub')
+    : query('SELECT id, legacy_owner, name FROM workspaces ORDER BY legacy_owner')
+  const data = { createdAt: new Date().toISOString(), shape: legacyShape ? 'owner_sub' : 'workspace_id', totals: {}, workspaces: {} }
+  for (const owner of owners) {
+    const key = legacyShape ? owner.owner_sub : owner.legacy_owner
+    data.workspaces[key] = legacyShape
+      ? { name: owner.name, ...metrics('owner_sub', owner.owner_sub) }
+      : { name: owner.name, ...metrics('workspace_id', owner.id) }
+  }
   const row = query(`SELECT ${TABLES.map((table) => `(SELECT COUNT(*) FROM ${table}) AS ${table}`).join(', ')}`)[0] ?? {}
   for (const table of TABLES) data.totals[table] = num(row[table])
 
@@ -105,7 +115,16 @@ function snapshot(outPath) {
   return data
 }
 
+/** True when a table still has a column (used to tell the two schema shapes apart). */
+function hasColumn(table, column) {
+  return num(query(`SELECT COUNT(*) AS n FROM pragma_table_info('${table}') WHERE name = '${column}'`)[0]?.n) > 0
+}
+
 function backfill() {
+  if (!hasColumn('companies', 'owner_sub')) {
+    console.log('✔ nothing to backfill: migration 0008 removed owner_sub and made workspace_id NOT NULL')
+    return
+  }
   for (const table of ['companies', 'contacts', 'deals', 'tasks', 'activities', 'files']) {
     query(
       `UPDATE ${table} SET workspace_id = (SELECT id FROM workspace_records WHERE legacy_owner_sub = ${table}.owner_sub) WHERE workspace_id IS NULL`,
@@ -128,7 +147,7 @@ function verify(baselinePath, r2ListPath) {
   }
 
   // 1. Workspace mapping
-  const workspaces = query('SELECT id, name, legacy_owner_sub FROM workspace_records ORDER BY legacy_owner_sub')
+  const workspaces = query('SELECT id, name, legacy_owner FROM workspaces ORDER BY legacy_owner')
   check(
     'every legacy owner has exactly one workspace',
     workspaces.length === Object.keys(baseline.workspaces).length,
@@ -137,7 +156,7 @@ function verify(baselinePath, r2ListPath) {
 
   // 2. Per-workspace counts and dashboard totals
   for (const workspace of workspaces) {
-    const before = baseline.workspaces[workspace.legacy_owner_sub] ?? {}
+    const before = baseline.workspaces[workspace.legacy_owner] ?? {}
     const after = metrics('workspace_id', workspace.id)
     const mismatches = METRIC_KEYS.filter((key) => num(before[key]) !== num(after[key]))
     check(
@@ -176,7 +195,7 @@ function verify(baselinePath, r2ListPath) {
   const membership =
     query(`
       SELECT
-        (SELECT COUNT(*) FROM workspace_records w
+        (SELECT COUNT(*) FROM workspaces w
           WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = w.id AND m.role = 'owner')) AS no_owner,
         (SELECT COUNT(*) FROM memberships m
           WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = m.user_id)) AS dangling,

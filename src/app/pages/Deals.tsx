@@ -13,21 +13,25 @@ import {
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useQueryClient } from '@tanstack/react-query'
-import { Calendar, Handshake, LayoutGrid, List, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Calendar, Handshake, LayoutGrid, List, Pencil, Plus, Trash2, Upload } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
+import { CustomFieldValues } from '../components/CustomFields'
+import { ExportButton, ImportDialog } from '../components/ImportExport'
 import { DealForm } from '../components/forms'
 import { Pagination } from '../components/Pagination'
 import { AssigneePicker, Attribution, BulkAssignBar } from '../components/assignee'
 import { ActivityTimeline, FilesPanel, NoteComposer } from '../components/records'
-import { Avatar, Badge, Button, Checkbox, CompanyMark, ConfirmDialog, Drawer, EmptyState, ErrorState, PageHeader, Skeleton, Spinner, useToast } from '../components/ui'
-import { ApiError, api, fetchStageSlice, useApiMutation, useDeal, useDealsBoard, useDealsList } from '../lib/api'
+import { Avatar, Badge, Button, Checkbox, CompanyMark, ConfirmDialog, Drawer, EmptyState, ErrorState, PageHeader, Select, Skeleton, Spinner, useToast } from '../components/ui'
+import { ApiError, api, fetchStageSlice, useApiMutation, useDeal, useDealsBoard, useDealsList, usePipelines } from '../lib/api'
 import { cx } from '../lib/cx'
 import { money, moneyCompact, shortDate } from '../lib/format'
-import { DEAL_STAGES, type Deal, type DealStage } from '../../shared/types'
+import { useHref } from '../lib/nav'
+import { DEAL_STAGES, type Deal, type PipelineStage } from '../../shared/types'
 
-const stageDot: Record<DealStage, string> = {
+/** Stage colour by key: the workspace's own stages first, the built-in ones after. */
+const stageDot: Record<string, string> = {
   lead: 'bg-line-strong',
   qualified: 'bg-[#9d99f0]',
   proposal: 'bg-accent',
@@ -36,16 +40,37 @@ const stageDot: Record<DealStage, string> = {
   lost: 'bg-danger',
 }
 
+/** Columns when no pipeline has loaded yet: the stages the app shipped with. */
+const FALLBACK_STAGES: PipelineStage[] = DEAL_STAGES.map((stage, index) => ({
+  id: stage.key,
+  key: stage.key,
+  label: stage.label,
+  probability: 0,
+  position: index,
+  color: null,
+}))
+
+const dotFor = (stage: string) => stageDot[stage] ?? 'bg-line-strong'
+const labelFor = (stages: PipelineStage[], stage: string) =>
+  stages.find((s) => s.key === stage)?.label ?? DEAL_STAGES.find((s) => s.key === stage)?.label ?? stage
+
 export function Deals() {
   const [params, setParams] = useSearchParams()
   const [view, setView] = useState<'board' | 'list'>('board')
-  const [creating, setCreating] = useState<DealStage | null>(null)
+  const [creating, setCreating] = useState<string | null>(null)
+  const [pipelineChoice, setPipelineChoice] = useState<string | null>(null)
   const [listPage, setListPage] = useState(0)
+  const [importing, setImporting] = useState(false)
   const [more, setMore] = useState<Record<string, Deal[]>>({})
   const [exhausted, setExhausted] = useState<Record<string, boolean>>({})
   const [loadingStage, setLoadingStage] = useState<string | null>(null)
-  const board = useDealsBoard(60, view === 'board')
-  const list = useDealsList(listPage)
+  const pipelines = usePipelines()
+  const pipelineList = pipelines.data?.items ?? []
+  const pipelineId = pipelineChoice ?? pipelineList.find((p) => p.isDefault)?.id
+  const board = useDealsBoard(60, view === 'board', pipelineId)
+  const list = useDealsList(listPage, 50, pipelineId)
+  const stages = board.data?.stages?.length ? board.data.stages : (pipelineList.find((p) => p.id === pipelineId)?.stages ?? FALLBACK_STAGES)
+  const forecast = pipelineList.find((p) => p.id === pipelineId)?.forecast
   const selected = params.get('deal')
 
   // First slice from the board query, then whatever "Show more" loaded per column.
@@ -61,7 +86,7 @@ export function Deals() {
     setExhausted({})
   }
 
-  async function loadStage(stage: DealStage) {
+  async function loadStage(stage: string) {
     const column = items
       .filter((d) => d.stage === stage)
       .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
@@ -69,7 +94,7 @@ export function Deals() {
     if (!last || loadingStage) return
     setLoadingStage(stage)
     try {
-      const slice = await fetchStageSlice(stage, `${last.position}|${last.id}`, 50)
+      const slice = await fetchStageSlice(stage, `${last.position}|${last.id}`, 50, pipelineId)
       setMore((prev) => ({ ...prev, [stage]: [...(prev[stage] ?? []), ...slice.items] }))
       if (!slice.nextCursor) setExhausted((prev) => ({ ...prev, [stage]: true }))
     } finally {
@@ -89,7 +114,7 @@ export function Deals() {
           subtitle={
             view === 'board'
               ? board.data
-                ? `${money(open.reduce((s, d) => s + d.value, 0))} across ${open.length} open deals loaded`
+                ? `${money(open.reduce((s, d) => s + d.value, 0))} across ${open.length} open deals${forecast ? ` · ${money(forecast.weightedValue)} weighted` : ''}`
                 : undefined
               : list.data
                 ? `${list.data.total} ${list.data.total === 1 ? 'deal' : 'deals'}`
@@ -97,6 +122,25 @@ export function Deals() {
           }
           actions={
             <>
+              {pipelineList.length > 1 && (
+                <Select
+                  value={pipelineId ?? ''}
+                  onChange={(event: React.ChangeEvent<HTMLSelectElement>) => setPipelineChoice(event.target.value)}
+                  aria-label="Pipeline"
+                  className="w-[170px]"
+                >
+                  {pipelineList.map((pipeline) => (
+                    <option key={pipeline.id} value={pipeline.id}>
+                      {pipeline.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              <ExportButton entity="deals" />
+              <Button onClick={() => setImporting(true)}>
+                <Upload />
+                Import
+              </Button>
               <div className="grid h-9 grid-cols-2 rounded-control border border-line-strong bg-surface p-0.5">
                 {(
                   [
@@ -140,6 +184,7 @@ export function Deals() {
       ) : view === 'board' ? (
         <Board
           deals={items}
+          stages={stages}
           onOpen={(id) => setParams({ deal: id })}
           onAdd={(stage) => setCreating(stage)}
           hasMore={(stage) => Boolean(board.data?.hasMore?.[stage]) && !exhausted[stage]}
@@ -149,7 +194,7 @@ export function Deals() {
         />
       ) : (
         <>
-          <ListView deals={list.data?.items ?? []} onOpen={(id) => setParams({ deal: id })} />
+          <ListView deals={list.data?.items ?? []} stages={stages} onOpen={(id) => setParams({ deal: id })} />
           {list.data && (
             <div className="mx-auto w-full max-w-[1400px] px-5 pb-8 sm:px-8">
               <Pagination page={list.data.page} pageSize={list.data.pageSize} total={list.data.total} onPage={setListPage} label="deals" />
@@ -158,8 +203,9 @@ export function Deals() {
         </>
       )}
 
+      <ImportDialog entity="deals" open={importing} onClose={() => setImporting(false)} />
       <DealForm open={creating !== null} onClose={() => setCreating(null)} defaults={{ stage: creating ?? 'lead' }} />
-      <DealDrawer id={selected} onClose={() => setParams({})} />
+      <DealDrawer id={selected} stages={stages} onClose={() => setParams({})} />
     </div>
   )
 }
@@ -168,6 +214,7 @@ export function Deals() {
 
 function Board({
   deals,
+  stages,
   onOpen,
   onAdd,
   hasMore,
@@ -176,10 +223,11 @@ function Board({
   onReset,
 }: {
   deals: Deal[]
+  stages: PipelineStage[]
   onOpen: (id: string) => void
-  onAdd: (stage: DealStage) => void
-  hasMore: (stage: DealStage) => boolean
-  onLoadMore: (stage: DealStage) => void
+  onAdd: (stage: string) => void
+  hasMore: (stage: string) => boolean
+  onLoadMore: (stage: string) => void
   loadingStage: string | null
   onReset: () => void
 }) {
@@ -193,7 +241,7 @@ function Board({
   // The server owns the position: the client sends neighbours plus the version it
   // loaded, and a conflict (409) means someone else moved it first.
   const move = useApiMutation(
-    (input: { id: string; stage: DealStage; afterId: string | null; beforeId: string | null; version: number }) =>
+    (input: { id: string; stage: string; afterId: string | null; beforeId: string | null; version: number }) =>
       api(`/deals/${input.id}`, { method: 'PATCH', json: input }),
     ['deals-board', 'deals-list', 'deal', 'overview', 'contact', 'company'],
     {
@@ -212,16 +260,17 @@ function Board({
 
   const columns = useMemo(
     () =>
-      DEAL_STAGES.map((s) => ({
-        ...s,
+      stages.map((s) => ({
+        key: s.key,
+        label: s.label,
         deals: local.filter((d) => d.stage === s.key).sort((a, b) => a.position - b.position),
       })),
-    [local],
+    [local, stages],
   )
   const byId = useMemo(() => new Map(local.map((d) => [d.id, d])), [local])
 
-  function findStage(id: string): DealStage | undefined {
-    if (DEAL_STAGES.some((s) => s.key === id)) return id as DealStage
+  function findStage(id: string): string | undefined {
+    if (stages.some((s) => s.key === id)) return id
     return byId.get(id)?.stage
   }
 
@@ -278,7 +327,7 @@ function Board({
     )
     const next = local.map((d) => (d.id === dragged.id ? { ...d, stage, position: preview } : d))
     setLocal(next)
-    client.setQueryData(['deals-board', 60], (old: { items: Deal[]; hasMore: Record<string, boolean>; perStage: number } | undefined) =>
+    client.setQueriesData<{ items: Deal[]; hasMore: Record<string, boolean>; perStage: number }>({ queryKey: ['deals-board'] }, (old) =>
       old ? { ...old, items: next } : old,
     )
     move.mutate({ id: dragged.id, stage, afterId, beforeId, version: dragged.version })
@@ -329,7 +378,7 @@ function Column({
   onLoadMore,
   loading,
 }: {
-  stage: DealStage
+  stage: string
   label: string
   deals: Deal[]
   onOpen: (id: string) => void
@@ -343,7 +392,7 @@ function Column({
   return (
     <section className="flex min-h-0 flex-col">
       <header className="flex h-9 items-center gap-2 px-1">
-        <span className={cx('round size-2', stageDot[stage])} />
+        <span className={cx('round size-2', dotFor(stage))} />
         <h2 className="text-[13px] font-semibold">{label}</h2>
         <span className="text-[12.5px] tabular-nums text-faint">{deals.length}</span>
         <span className="ml-auto text-[12.5px] tabular-nums text-muted">{moneyCompact(total)}</span>
@@ -419,7 +468,7 @@ function DealCard({ deal, onOpen, overlay }: { deal: Deal; onOpen?: () => void; 
 
 // List
 
-function ListView({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => void }) {
+function ListView({ deals, stages, onOpen }: { deals: Deal[]; stages: PipelineStage[]; onOpen: (id: string) => void }) {
   const sorted = [...deals].sort((a, b) => b.updatedAt - a.updatedAt)
   const [selected, setSelected] = useState<string[]>([])
   const toggle = (id: string) => setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -455,8 +504,8 @@ function ListView({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => vo
                 <td className="hidden truncate px-4 text-muted md:table-cell">{d.companyName ?? <span className="text-faint">None</span>}</td>
                 <td className="px-4">
                   <span className="inline-flex items-center gap-2 text-muted">
-                    <span className={cx('round size-2', stageDot[d.stage])} />
-                    {DEAL_STAGES.find((s) => s.key === d.stage)?.label}
+                    <span className={cx('round size-2', dotFor(d.stage))} />
+                    {labelFor(stages, d.stage)}
                   </span>
                 </td>
                 <td className="px-4 text-right tabular-nums">{money(d.value)}</td>
@@ -473,11 +522,13 @@ function ListView({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => vo
 
 // Drawer
 
-function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void }) {
+function DealDrawer({ id, stages, onClose }: { id: string | null; stages: PipelineStage[]; onClose: () => void }) {
   const { data, error, refetch } = useDeal(id)
+  const href = useHref()
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const setStage = useApiMutation((stage: DealStage) => api(`/deals/${id}`, { method: 'PATCH', json: { stage } }), ['deals-board', 'deals-list', 'deal', 'overview', 'contact', 'company'])
+  const setStage = useApiMutation((stage: string) => api(`/deals/${id}`, { method: 'PATCH', json: { stage } }), ['deals-board', 'deals-list', 'deal', 'overview', 'contact', 'company'])
+  const dealStages = data?.stages?.length ? data.stages : stages
   const remove = useApiMutation(() => api(`/deals/${id}`, { method: 'DELETE' }), ['deals-board', 'deals-list', 'overview', 'contact', 'company'], {
     onSuccess: () => {
       setDeleting(false)
@@ -495,7 +546,7 @@ function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void })
         header={
           deal && (
             <div className="flex items-center gap-2">
-              <Badge tone={deal.stage === 'won' ? 'success' : deal.stage === 'lost' ? 'danger' : 'accent'}>{DEAL_STAGES.find((s) => s.key === deal.stage)?.label}</Badge>
+              <Badge tone={deal.stage === 'won' ? 'success' : deal.stage === 'lost' ? 'danger' : 'accent'}>{labelFor(dealStages, deal.stage)}</Badge>
               <span className="text-[13px] tabular-nums text-muted">{money(deal.value)}</span>
               <div className="ml-auto flex items-center gap-1">
                 <Button variant="ghost" size="icon-sm" aria-label="Edit deal" onClick={() => setEditing(true)}>
@@ -523,13 +574,13 @@ function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void })
               <h2 className="text-[20px] font-semibold tracking-tight">{deal.title}</h2>
               <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13.5px]">
                 {deal.companyName && (
-                  <Link to={`/companies/${deal.companyId}`} className="inline-flex items-center gap-2 hover:underline">
+                  <Link to={href(`/companies/${deal.companyId}`)} className="inline-flex items-center gap-2 hover:underline">
                     <CompanyMark name={deal.companyName} hue={220} size={22} />
                     {deal.companyName}
                   </Link>
                 )}
                 {deal.contactName && (
-                  <Link to={`/contacts/${deal.contactId}`} className="inline-flex items-center gap-2 hover:underline">
+                  <Link to={href(`/contacts/${deal.contactId}`)} className="inline-flex items-center gap-2 hover:underline">
                     <Avatar name={deal.contactName} hue={deal.contactHue ?? 220} size={22} />
                     {deal.contactName}
                   </Link>
@@ -544,7 +595,7 @@ function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void })
             </div>
 
             <div className="grid grid-cols-6 gap-1 rounded-control bg-bg p-1">
-              {DEAL_STAGES.map((s) => (
+              {dealStages.map((s) => (
                 <button
                   key={s.key}
                   type="button"
@@ -565,6 +616,7 @@ function DealDrawer({ id, onClose }: { id: string | null; onClose: () => void })
                 <AssigneePicker path="deals" id={deal.id} value={deal.assigneeId} className="w-[180px]" />
               </div>
               <Attribution assigneeId={deal.assigneeId} createdBy={deal.createdBy} updatedBy={deal.updatedBy} />
+              {(data.customFields?.length ?? 0) > 0 && <CustomFieldValues definitions={data.customFields} data={deal.customData} />}
             </div>
 
             <NoteComposer dealId={deal.id} />

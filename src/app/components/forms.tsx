@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 
 import { api, useApiMutation, useCompanies, useContacts } from '../lib/api'
+import { CustomFieldInputs } from './CustomFields'
 import { fromDateInput, toDateInput } from '../lib/format'
 import { Button, Dialog, Field, Input, Select, useFieldId, useToast } from './ui'
 import { CONTACT_STATUSES, DEAL_STAGES, type Company, type Contact, type Deal, type Task } from '../../shared/types'
 import { firstError, parseCompany, parseContact, parseDeal, parseTask } from '../../shared/schemas'
+import type { CustomValue } from '../../shared/custom'
 
 /** Client-side use of the same schema the Worker applies. */
 function checkFields(ok: boolean, fields: Record<string, string> | undefined, toast: (message: string) => void): boolean {
@@ -122,6 +124,11 @@ export function ContactForm({
             </FieldSelect>
           </Field>
         </div>
+        <CustomFieldInputs
+          entity="contact"
+          values={form.customData}
+          onChange={(customData) => setForm({ ...form, customData })}
+        />
         {save.error && <p className="text-[13px] text-danger">{save.error.message}</p>}
       </form>
     </Dialog>
@@ -145,6 +152,7 @@ function blankContact(initial?: Contact, companyId?: string | null) {
     title: initial?.title ?? '',
     companyId: initial?.companyId ?? companyId ?? '',
     status: initial?.status ?? ('lead' as Contact['status']),
+    customData: { ...(initial?.customData ?? {}) } as Record<string, CustomValue>,
   }
 }
 
@@ -214,6 +222,7 @@ export function CompanyForm({ open, onClose, initial, onSaved }: { open: boolean
         <Field label="Location">
           <FieldInput value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
         </Field>
+        <CustomFieldInputs entity="company" values={form.customData} onChange={(customData) => setForm({ ...form, customData })} />
         {save.error && <p className="text-[13px] text-danger">{save.error.message}</p>}
       </form>
     </Dialog>
@@ -227,6 +236,7 @@ function blankCompany(initial?: Company) {
     industry: initial?.industry ?? '',
     size: initial?.size ?? '',
     location: initial?.location ?? '',
+    customData: { ...(initial?.customData ?? {}) } as Record<string, CustomValue>,
   }
 }
 
@@ -335,6 +345,7 @@ export function DealForm({
         <Field label="Expected close">
           <FieldInput type="date" value={form.closeDate} onChange={(e) => setForm({ ...form, closeDate: e.target.value })} />
         </Field>
+        <CustomFieldInputs entity="deal" values={form.customData} onChange={(customData) => setForm({ ...form, customData })} />
         {save.error && <p className="text-[13px] text-danger">{save.error.message}</p>}
       </form>
     </Dialog>
@@ -349,6 +360,8 @@ function blankDeal(initial?: Deal, defaults?: { stage?: Deal['stage']; contactId
     companyId: initial?.companyId ?? defaults?.companyId ?? '',
     contactId: initial?.contactId ?? defaults?.contactId ?? '',
     closeDate: initial?.closeDate ?? '',
+    pipelineId: initial?.pipelineId ?? '',
+    customData: { ...(initial?.customData ?? {}) } as Record<string, CustomValue>,
   }
 }
 

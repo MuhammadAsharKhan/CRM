@@ -1,47 +1,89 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { Activity, Company, Contact, Deal, Me, Overview, Role, StoredFile, Task } from '../../shared/types'
+import type {
+  Activity,
+  Company,
+  Contact,
+  CustomField,
+  CustomFieldEntity,
+  Deal,
+  LeadForm,
+  LeadFormSubmission,
+  Me,
+  Overview,
+  Pipeline,
+  Role,
+  StoredFile,
+  Task,
+} from '../../shared/types'
 import type { Page } from '../../shared/pagination'
+import { firebaseAuth, signOut } from './firebase'
+import { ApiError, parseResponse, request, type RequestInitWithJson } from './request'
 
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public code?: string,
-    public fields?: Record<string, string>,
-  ) {
-    super(message)
+export { ApiError }
+
+/**
+ * The demo tree renders the same pages against `/api/demo`, which needs no
+ * token and refuses writes. The path decides, so no page has to know.
+ */
+const inDemo = () => typeof window !== 'undefined' && window.location.pathname.startsWith('/demo')
+
+/** The current Firebase ID token, optionally force-refreshed. Null when signed out. */
+async function currentToken(forceRefresh = false): Promise<string | null> {
+  const auth = firebaseAuth()
+  const user = auth?.currentUser
+  if (!user) return null
+  try {
+    return await user.getIdToken(forceRefresh)
+  } catch {
+    return null
   }
 }
 
-export async function api<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+/** Full-page redirect so every cache and in-flight query is dropped with it. */
+function redirectToSignIn(): void {
+  if (typeof window === 'undefined') return
+  const { pathname, search } = window.location
+  if (pathname === '/auth') return
+  window.location.assign(`/auth?next=${encodeURIComponent(pathname + search)}`)
+}
+
+async function endSession(): Promise<void> {
+  const auth = firebaseAuth()
+  if (auth) await signOut(auth).catch(() => undefined)
+  redirectToSignIn()
+}
+
+async function send(path: string, init: RequestInitWithJson | undefined, token: string | null): Promise<Response> {
   const { json, ...rest } = init ?? {}
-  const response = await fetch(`/api${path}`, {
+  return fetch(`/api${inDemo() ? '/demo' : ''}${path}`, {
     credentials: 'same-origin',
     ...rest,
     headers: {
       accept: 'application/json',
       ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(rest.headers ?? {}),
     },
     body: json !== undefined ? JSON.stringify(json) : rest.body,
   })
-  if (!response.ok) {
-    let message = response.statusText
-    let code: string | undefined
-    let fields: Record<string, string> | undefined
-    try {
-      const body = (await response.json()) as { error?: string; message?: string; fields?: Record<string, string> }
-      message = body.message ?? body.error ?? message
-      code = body.error
-      fields = body.fields
-    } catch {
-      /* no body */
+}
+
+/**
+ * Every request carries the Firebase ID token. The retry rule lives in
+ * `request.ts`; this wires it to the Firebase session.
+ */
+export async function api<T>(path: string, init?: RequestInitWithJson): Promise<T> {
+  if (inDemo()) {
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if (method !== 'GET' && method !== 'HEAD') {
+      throw new ApiError(403, 'The demo is read-only. Create a free account to make changes.', 'read_only_demo')
     }
-    throw new ApiError(response.status, message, code, fields)
+    // No token and no 401 handling here: the demo route never asks for one.
+    return parseResponse<T>(await send(path, init, null))
   }
-  if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+
+  return request<T>(path, init, { send, token: currentToken, endSession })
 }
 
 const qs = (params: Record<string, string | number | undefined>) => {
@@ -78,6 +120,7 @@ export type ContactDetailData = {
   activityTotal: number
   deals: Deal[]
   files: StoredFile[]
+  customFields?: CustomField[]
 }
 export const useContact = (id: string | undefined) =>
   useQuery({
@@ -105,6 +148,7 @@ export type CompanyDetailData = {
   deals: Deal[]
   activities: Activity[]
   activityTotal: number
+  customFields?: CustomField[]
 }
 export const useCompany = (id: string | undefined) =>
   useQuery({
@@ -113,26 +157,73 @@ export const useCompany = (id: string | undefined) =>
     enabled: Boolean(id),
   })
 
-export type DealBoard = { items: Deal[]; hasMore: Record<string, boolean>; perStage: number }
-export const useDealsBoard = (perStage = 60, enabled = true) =>
+export type DealBoard = { items: Deal[]; hasMore: Record<string, boolean>; perStage: number; pipelineId: string; stages: Pipeline['stages'] }
+export const useDealsBoard = (perStage = 60, enabled = true, pipelineId?: string) =>
   useQuery({
-    queryKey: ['deals-board', perStage],
-    queryFn: () => api<DealBoard>(`/deals?perStage=${perStage}`),
+    queryKey: ['deals-board', perStage, pipelineId ?? 'default'],
+    queryFn: () => api<DealBoard>(`/deals?perStage=${perStage}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
     enabled,
   })
 
-export const useDealsList = (page: number, pageSize = 50) =>
+export const useDealsList = (page: number, pageSize = 50, pipelineId?: string) =>
   useQuery({
-    queryKey: ['deals-list', page, pageSize],
-    queryFn: () => api<Page<Deal>>(`/deals?view=list&page=${page}&pageSize=${pageSize}`),
+    queryKey: ['deals-list', page, pageSize, pipelineId ?? 'default'],
+    queryFn: () =>
+      api<Page<Deal>>(`/deals?view=list&page=${page}&pageSize=${pageSize}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
     placeholderData: (previous) => previous,
   })
 
 export type StageSlice = { items: Deal[]; nextCursor: string | null }
-export const fetchStageSlice = (stage: string, cursor: string, limit = 50) =>
-  api<StageSlice>(`/deals?stage=${stage}&limit=${limit}&cursor=${encodeURIComponent(cursor)}`)
+export const fetchStageSlice = (stage: string, cursor: string, limit = 50, pipelineId?: string) =>
+  api<StageSlice>(
+    `/deals?stage=${stage}&limit=${limit}&cursor=${encodeURIComponent(cursor)}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`,
+  )
 
-export type DealDetailData = { deal: Deal; activities: Activity[]; activityTotal: number; files: StoredFile[] }
+// Custom fields ---------------------------------------------------------------
+
+export const useCustomFields = (entity?: CustomFieldEntity) =>
+  useQuery({
+    queryKey: ['custom-fields', entity ?? 'all'],
+    queryFn: () => api<{ items: CustomField[] }>(`/custom-fields${entity ? `?entity=${entity}` : ''}`),
+    staleTime: 60_000,
+  })
+
+// Pipelines -------------------------------------------------------------------
+
+export type PipelineForecast = { openCount: number; openValue: number; weightedValue: number }
+export type PipelineWithForecast = Pipeline & { forecast: PipelineForecast }
+
+export const usePipelines = () =>
+  useQuery({ queryKey: ['pipelines'], queryFn: () => api<{ items: PipelineWithForecast[] }>('/pipelines'), staleTime: 60_000 })
+
+// Web-to-lead forms -----------------------------------------------------------
+
+export const useLeadForms = () =>
+  useQuery({ queryKey: ['lead-forms'], queryFn: () => api<{ items: LeadForm[] }>('/lead-forms') })
+
+export const useLeadFormSubmissions = (formId: string | null) =>
+  useQuery({
+    queryKey: ['lead-form-submissions', formId],
+    queryFn: () => api<{ items: LeadFormSubmission[] }>(`/lead-forms/${formId}/submissions`),
+    enabled: Boolean(formId),
+  })
+
+// Duplicates ------------------------------------------------------------------
+
+export type DuplicateRecord = { id: string; name: string; email: string | null; phone: string | null; domain: string | null; hue: number }
+export type DuplicateCluster = { key: string; reason: 'email' | 'phone' | 'domain' | 'name'; records: DuplicateRecord[] }
+
+export const useDuplicates = (entity: 'contacts' | 'companies') =>
+  useQuery({ queryKey: ['duplicates', entity], queryFn: () => api<{ entity: string; scanned: number; clusters: DuplicateCluster[] }>(`/duplicates?entity=${entity}`) })
+
+export type DealDetailData = {
+  deal: Deal
+  activities: Activity[]
+  activityTotal: number
+  files: StoredFile[]
+  stages?: Pipeline['stages']
+  customFields?: CustomField[]
+}
 export const useDeal = (id: string | null) =>
   useQuery({
     queryKey: ['deal', id],
@@ -223,6 +314,15 @@ export async function uploadFile(
   if (target.companyId) form.set('companyId', target.companyId)
   const result = await api<{ file: StoredFile }>('/files', { method: 'POST', body: form })
   return result.file
+}
+
+/** Downloads the CSV export with the same token the JSON client uses. */
+export async function exportCsv(entity: 'contacts' | 'companies' | 'deals'): Promise<Blob> {
+  const path = `/export/${entity}.csv`
+  const first = await send(path, undefined, await currentToken())
+  const response = first.status === 401 ? await send(path, undefined, await currentToken(true)) : first
+  if (!response.ok) throw new ApiError(response.status, 'The export could not be generated.')
+  return response.blob()
 }
 
 export async function uploadAvatar(contactId: string, file: File): Promise<string> {

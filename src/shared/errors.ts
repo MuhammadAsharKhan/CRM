@@ -1,7 +1,12 @@
 /** Stable API error codes. Clients may branch on these; messages are for humans. */
 export type ErrorCode =
   | 'unauthenticated'
+  | 'auth_not_configured'
   | 'access_revoked'
+  | 'read_only_demo'
+  | 'invitation_expired'
+  | 'invitation_used'
+  | 'already_member'
   | 'invalid_assignee'
   | 'cross_workspace_link'
   | 'validation_error'
@@ -9,6 +14,9 @@ export type ErrorCode =
   | 'not_found'
   | 'conflict'
   | 'stale_write'
+  | 'pipeline_default'
+  | 'pipeline_in_use'
+  | 'stage_in_use'
   | 'neighbour_moved'
   | 'invalid_neighbour'
   | 'unauthorized'

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import { CustomFieldsSettings, LeadFormsSettings, PipelinesSettings } from '../components/SettingsSections'
 import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Field, Input, PageHeader, Skeleton, useToast } from '../components/ui'
 import { api, useApiMutation, useMe } from '../lib/api'
 
@@ -105,7 +106,11 @@ export function Settings() {
         </ul>
       </section>
 
-      <section className="mt-8">
+      <CustomFieldsSettings />
+      <PipelinesSettings />
+      <LeadFormsSettings />
+
+      <section className="mt-10">
         <h2 className="text-[14px] font-semibold">Data</h2>
         <div className="mt-3 divide-y divide-line rounded-card border border-line">
           <div className="flex items-center gap-3 p-4">

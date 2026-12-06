@@ -8,11 +8,18 @@ React app and a Hono JSON API, with D1 for data and R2 for files.
 
 ```sh
 bun install        # or: npm install --no-package-lock
+cp .env.example .env  # then fill in the Firebase web app config
 npm run migrate    # create/upgrade the local D1 schema
 bun run dev        # http://localhost:5173 with local D1 and R2 (Miniflare)
 bun run build      # dist/client (assets) + dist/crm/index.js (Worker)
 bun run typecheck  # tsc --noEmit
 ```
+
+Signing in needs a Firebase project: create a web app, enable Google and
+email/password under Authentication → Sign-in method, and put its config in
+`.env` (see `.env.example`). The Worker must be pointed at the same project
+(`FIREBASE_PROJECT_ID` in `wrangler.jsonc`, or `.dev.vars` for local work).
+`/demo` needs none of this — it is public and read-only.
 
 The schema comes from `migrations/*.sql`; the Worker never creates tables. If the
 database is behind the code, the app answers `503 migration_required` and tells
@@ -37,22 +44,35 @@ SPA assets. `deploy.json` is an optional prebuilt upload manifest
 
 ## Where things are
 
-- `src/worker/` is the Hono API. `db.ts` owns the schema (created on the first
-  request), `seed.ts` the sample data, `auth.ts` the workspace owner and the
-  same-origin guard, `routes/*` the endpoints.
+- `src/worker/` is the Hono API. `db.ts` owns the schema check, `seed.ts` the
+  sample data, `firebase.ts` token verification, `auth.ts` the middleware chain,
+  `tenancy.ts` workspace resolution and provisioning, `routes/*` the endpoints
+  (`routes/demo.ts` is the public read-only demo, `routes/forms.ts` the public
+  lead forms). `custom-fields.ts` and `pipelines.ts` hold the helpers shared by
+  the contact/company/deal routes.
 - `src/app/` is the React app. `components/ui.tsx` holds the primitives
   (buttons, inputs, dialogs, drawer, menus, toasts); `pages/*` the screens;
-  `lib/api.ts` the data hooks (TanStack Query).
+  `lib/api.ts` the data hooks (TanStack Query) and the authorised fetch;
+  `lib/firebase.ts` + `lib/auth.tsx` the Firebase session.
 - `src/shared/types.ts` is the contract between the two.
 - `src/styles.css` holds the design tokens. Everything rounded is a squircle
   via `corner-shape`; true circles use the `round` class.
 
 ## Security notes
 
-Every `/api/*` route is handled as the workspace owner and scopes queries by
-`owner_sub`. Mutations must be same-origin. Files are addressed by database row,
-never by R2 key, so a leaked key is not enough to read an object. Personalised
-responses are `Cache-Control: private, no-store`.
+Every `/api/*` route requires a verified Firebase ID token (`Authorization:
+Bearer <id token>`) and scopes queries by the `workspace_id` resolved from that
+user's membership. Mutations must also be same-origin. Files are addressed by
+database row, never by R2 key, so a leaked key is not enough to read an object.
+Personalised responses are `Cache-Control: private, no-store`.
 
-Because there is no account system, do not expose this Worker publicly with
-data you would not share: anyone who can reach it shares the workspace.
+Access is granted either by owning a workspace (provisioned on first sign-in,
+then named during onboarding) or by accepting an invitation from an
+owner/admin. `/api/demo/*` is the one public read surface: a seeded workspace
+mounted on the same routers with every write refused (`403 read_only_demo`).
+
+Firebase needs its domain allow-listed (Authentication → Settings → Authorized
+domains), and the CSP allows `identitytoolkit` / `securetoken` plus
+`accounts.google.com` for the popup. `Cross-Origin-Opener-Policy` is
+`same-origin-allow-popups` for the same reason: `same-origin` breaks
+`signInWithPopup`.

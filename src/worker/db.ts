@@ -1,12 +1,14 @@
 import type { MiddlewareHandler } from 'hono'
 
+import { parseCustomData } from '../shared/custom'
 import type { AppContext } from './env'
 
 /**
  * The schema version this build needs. Migrations live in migrations/*.sql and
  * are applied by `npm run migrate`; nothing is created at request time.
+ * tests/schema-version.test.mjs asserts this equals the highest migration file.
  */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 10
 
 export class MigrationRequiredError extends Error {
   constructor() {
@@ -14,7 +16,6 @@ export class MigrationRequiredError extends Error {
     this.name = 'MigrationRequiredError'
   }
 }
-
 
 const ready = new WeakMap<D1Database, Promise<void>>()
 
@@ -96,6 +97,7 @@ export function mapCompany(r: Row) {
     updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
+    customData: parseCustomData(r.custom_data),
     ...(r.contact_count !== undefined ? { contactCount: Number(r.contact_count) } : {}),
     ...(r.deal_count !== undefined ? { dealCount: Number(r.deal_count) } : {}),
     ...(r.open_value !== undefined ? { openValue: Number(r.open_value ?? 0) } : {}),
@@ -121,6 +123,7 @@ export function mapContact(r: Row) {
     updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
+    customData: parseCustomData(r.custom_data),
   }
 }
 
@@ -134,7 +137,8 @@ export function mapDeal(r: Row) {
     contactName: (r.contact_name as string | null) ?? null,
     contactHue: r.contact_hue === null || r.contact_hue === undefined ? null : Number(r.contact_hue),
     value: Number(r.value ?? 0),
-    stage: r.stage as 'lead' | 'qualified' | 'proposal' | 'negotiation' | 'won' | 'lost',
+    stage: r.stage as string,
+    pipelineId: (r.pipeline_id as string) ?? '',
     position: Number(r.position ?? 0),
     version: Number(r.version ?? 0),
     closeDate: (r.close_date as string | null) ?? null,
@@ -143,6 +147,7 @@ export function mapDeal(r: Row) {
     updatedBy: (r.updated_by as string | null) ?? null,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
+    customData: parseCustomData(r.custom_data),
   }
 }
 
@@ -192,30 +197,35 @@ export function mapFile(r: Row) {
   }
 }
 
+// Every join repeats the workspace predicate: a foreign id can never resolve
+// across tenants even if a link column somehow pointed outside the workspace.
 export const CONTACT_SELECT = `
   SELECT c.*, co.name AS company_name
-  FROM contacts c LEFT JOIN companies co ON co.id = c.company_id AND co.owner_sub = c.owner_sub`
+  FROM contacts c LEFT JOIN companies co ON co.id = c.company_id AND co.workspace_id = c.workspace_id`
 
 export const DEAL_SELECT = `
   SELECT d.*, co.name AS company_name,
     CASE WHEN ct.id IS NULL THEN NULL ELSE ct.first_name || ' ' || ct.last_name END AS contact_name,
     ct.hue AS contact_hue
   FROM deals d
-  LEFT JOIN companies co ON co.id = d.company_id AND co.owner_sub = d.owner_sub
-  LEFT JOIN contacts ct ON ct.id = d.contact_id AND ct.owner_sub = d.owner_sub`
+  LEFT JOIN companies co ON co.id = d.company_id AND co.workspace_id = d.workspace_id
+  LEFT JOIN contacts ct ON ct.id = d.contact_id AND ct.workspace_id = d.workspace_id`
 
 export const ACTIVITY_SELECT = `
   SELECT a.*,
     CASE WHEN ct.id IS NULL THEN NULL ELSE ct.first_name || ' ' || ct.last_name END AS contact_name,
     d.title AS deal_title
   FROM activities a
-  LEFT JOIN contacts ct ON ct.id = a.contact_id AND ct.owner_sub = a.owner_sub
-  LEFT JOIN deals d ON d.id = a.deal_id AND d.owner_sub = a.owner_sub`
+  LEFT JOIN contacts ct ON ct.id = a.contact_id AND ct.workspace_id = a.workspace_id
+  LEFT JOIN deals d ON d.id = a.deal_id AND d.workspace_id = a.workspace_id`
 
 export const TASK_SELECT = `
   SELECT t.*,
     CASE WHEN ct.id IS NULL THEN NULL ELSE ct.first_name || ' ' || ct.last_name END AS contact_name,
     d.title AS deal_title
   FROM tasks t
-  LEFT JOIN contacts ct ON ct.id = t.contact_id AND ct.owner_sub = t.owner_sub
-  LEFT JOIN deals d ON d.id = t.deal_id AND d.owner_sub = t.owner_sub`
+  LEFT JOIN contacts ct ON ct.id = t.contact_id AND ct.workspace_id = t.workspace_id
+  LEFT JOIN deals d ON d.id = t.deal_id AND d.workspace_id = t.workspace_id`
+
+/** The columns every record table carries for attribution. */
+export const ATTRIBUTION = `created_by, updated_by`

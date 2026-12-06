@@ -77,8 +77,8 @@ test('a member may delete what they created or are assigned, and nothing else', 
 
   sqlId(
     h,
-    `INSERT INTO contacts (id, owner_sub, workspace_id, first_name, last_name, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
-     VALUES ('member-other', 'local-user', ?, 'SomeoneElse', '', 'lead', 12, 1, 'someone-else', 'someone-else', 1, 1)`,
+    `INSERT INTO contacts (id, workspace_id, first_name, last_name, status, hue, last_activity_at, created_by, updated_by, created_at, updated_at)
+     VALUES ('member-other', ?, 'SomeoneElse', '', 'lead', 12, 1, 'someone-else', 'someone-else', 1, 1)`,
     me.workspace.id,
   )
   const denied = await h.request('/contacts/member-other', { method: 'DELETE' })
@@ -88,8 +88,8 @@ test('a member may delete what they created or are assigned, and nothing else', 
 
   sqlId(
     h,
-    `INSERT INTO contacts (id, owner_sub, workspace_id, first_name, last_name, status, hue, last_activity_at, created_by, updated_by, assignee_id, created_at, updated_at)
-     VALUES ('member-assigned', 'local-user', ?, 'Assigned', '', 'lead', 13, 1, 'someone-else', 'someone-else', 'local-user', 1, 1)`,
+    `INSERT INTO contacts (id, workspace_id, first_name, last_name, status, hue, last_activity_at, created_by, updated_by, assignee_id, created_at, updated_at)
+     VALUES ('member-assigned', ?, 'Assigned', '', 'lead', 13, 1, 'someone-else', 'someone-else', 'local-user', 1, 1)`,
     me.workspace.id,
   )
   assert.equal((await h.request('/contacts/member-assigned', { method: 'DELETE' })).status, 200, 'assignee may delete')

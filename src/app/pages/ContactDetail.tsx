@@ -3,16 +3,20 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
 import { AssigneePicker, Attribution } from '../components/assignee'
+import { CustomFieldValues } from '../components/CustomFields'
+import { DuplicateHint } from '../components/Duplicates'
 import { ContactForm, DealForm, TaskForm, statusLabel, statusTone } from '../components/forms'
 import { ActivityTimeline, FilesPanel, NoteComposer } from '../components/records'
 import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Spinner, useToast } from '../components/ui'
 import { api, uploadAvatar, useApiMutation, useContact, useMe } from '../lib/api'
 import { longDate, money, relativeTime } from '../lib/format'
+import { useHref } from '../lib/nav'
 import { DEAL_STAGES } from '../../shared/types'
 
 export function ContactDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const href = useHref()
   const toast = useToast()
   const { data, isLoading, error, refetch } = useContact(id)
   const { data: me } = useMe()
@@ -24,7 +28,7 @@ export function ContactDetail() {
   const [avatarVersion, setAvatarVersion] = useState(0)
 
   const remove = useApiMutation(() => api(`/contacts/${id}`, { method: 'DELETE' }), ['contacts', 'companies', 'deals', 'overview'], {
-    onSuccess: () => navigate('/contacts'),
+    onSuccess: () => navigate(href('/contacts')),
   })
   const avatar = useApiMutation((file: File) => uploadAvatar(id!, file), ['contact', 'contacts'], {
     onSuccess: () => {
@@ -55,7 +59,7 @@ export function ContactDetail() {
 
   return (
     <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
-      <Link to="/contacts" className="inline-flex h-8 items-center gap-1.5 rounded-tile text-[13px] text-muted hover:text-fg">
+      <Link to={href('/contacts')} className="inline-flex h-8 items-center gap-1.5 rounded-tile text-[13px] text-muted hover:text-fg">
         <ArrowLeft className="size-4" />
         Contacts
       </Link>
@@ -88,7 +92,7 @@ export function ContactDetail() {
               {contact.title}
               {contact.title && contact.companyName && <span className="text-faint"> at </span>}
               {contact.companyName && (
-                <Link to={`/companies/${contact.companyId}`} className="font-medium text-fg hover:underline">
+                <Link to={href(`/companies/${contact.companyId}`)} className="font-medium text-fg hover:underline">
                   {contact.companyName}
                 </Link>
               )}
@@ -145,7 +149,7 @@ export function ContactDetail() {
                 </dt>
                 <dd className="truncate">
                   {contact.companyName ? (
-                    <Link to={`/companies/${contact.companyId}`} className="hover:underline">
+                    <Link to={href(`/companies/${contact.companyId}`)} className="hover:underline">
                       {contact.companyName}
                     </Link>
                   ) : (
@@ -157,6 +161,8 @@ export function ContactDetail() {
             <div className="mt-4 flex flex-col gap-2">
               <AssigneePicker path="contacts" id={contact.id} value={contact.assigneeId} />
               <Attribution assigneeId={contact.assigneeId} createdBy={contact.createdBy} updatedBy={contact.updatedBy} />
+              {(data.customFields?.length ?? 0) > 0 && <CustomFieldValues definitions={data.customFields} data={contact.customData} />}
+              <DuplicateHint entity="contacts" id={contact.id} label="This contact" />
               <p className="text-[12.5px] text-faint">Added {longDate(contact.createdAt)}</p>
             </div>
           </section>
@@ -172,7 +178,7 @@ export function ContactDetail() {
             <ul className="mt-2 flex flex-col gap-1.5">
               {deals.map((d) => (
                 <li key={d.id}>
-                  <Link to={`/deals?deal=${d.id}`} className="flex h-12 items-center gap-3 rounded-control border border-line px-3 transition-colors hover:bg-surface-2/60">
+                  <Link to={href(`/deals?deal=${d.id}`)} className="flex h-12 items-center gap-3 rounded-control border border-line px-3 transition-colors hover:bg-surface-2/60">
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13.5px] font-medium">{d.title}</span>
                       <span className="block text-[12px] text-faint">{DEAL_STAGES.find((s) => s.key === d.stage)?.label}</span>

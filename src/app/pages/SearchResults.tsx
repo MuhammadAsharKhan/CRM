@@ -6,6 +6,7 @@ import { Pagination } from '../components/Pagination'
 import { Avatar, CompanyMark, EmptyState, ErrorState, Input, PageHeader, Skeleton } from '../components/ui'
 import { useSearchAll, type SearchType } from '../lib/api'
 import { moneyCompact } from '../lib/format'
+import { useHref } from '../lib/nav'
 import { DEAL_STAGES } from '../../shared/types'
 
 const tabs: { key: SearchType; label: string; icon: typeof Users }[] = [
@@ -17,6 +18,7 @@ const tabs: { key: SearchType; label: string; icon: typeof Users }[] = [
 export function SearchResults() {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
+  const href = useHref()
   const q = params.get('q') ?? ''
   const type = (params.get('type') as SearchType) ?? 'contacts'
   const page = Number(params.get('page') ?? 0)
@@ -32,7 +34,7 @@ export function SearchResults() {
 
   return (
     <div className="mx-auto max-w-[900px] p-5 sm:p-8">
-      <Link to="/" className="inline-flex h-8 items-center gap-1.5 rounded-tile text-[13px] text-muted hover:text-fg">
+      <Link to={href('/overview')} className="inline-flex h-8 items-center gap-1.5 rounded-tile text-[13px] text-muted hover:text-fg">
         <ArrowLeft className="size-4" />
         Back
       </Link>
@@ -79,7 +81,11 @@ export function SearchResults() {
           <button
             key={hit.id}
             type="button"
-            onClick={() => navigate(type === 'contacts' ? `/contacts/${hit.id}` : type === 'companies' ? `/companies/${hit.id}` : `/deals?deal=${hit.id}`)}
+            onClick={() =>
+              navigate(
+                href(type === 'contacts' ? `/contacts/${hit.id}` : type === 'companies' ? `/companies/${hit.id}` : `/deals?deal=${hit.id}`),
+              )
+            }
             className="flex h-13 w-full items-center gap-3 px-3 text-left transition-colors hover:bg-surface-2/60"
           >
             {type === 'contacts' && <Avatar name={hit.name ?? 'Contact'} hue={hit.hue ?? 220} size={28} />}
