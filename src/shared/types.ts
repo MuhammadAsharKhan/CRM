@@ -373,6 +373,21 @@ export interface AiDraft {
 }
 
 /** One meter on Settings → Usage: what has been used against a free-plan cap. */
+/** One row of the Overview getting-started card; `done` is derived from data. */
+export interface ChecklistItem {
+  key: 'company' | 'contact' | 'deal' | 'teammate' | 'email' | 'form'
+  label: string
+  href: string
+  done: boolean
+}
+
+export interface Checklist {
+  /** Set once the owner dismissed it; the card never comes back. */
+  dismissed: boolean
+  completed: boolean
+  items: ChecklistItem[]
+}
+
 export interface UsageMeter {
   used: number
   limit: number

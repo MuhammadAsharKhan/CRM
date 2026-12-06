@@ -200,7 +200,12 @@ export function Deals() {
         />
       ) : (
         <>
-          <ListView deals={list.data?.items ?? []} stages={stages} onOpen={(id) => setParams({ deal: id })} />
+          <ListView
+            deals={list.data?.items ?? []}
+            stages={stages}
+            onOpen={(id) => setParams({ deal: id })}
+            onCreate={() => setCreating('lead')}
+          />
           {list.data && (
             <div className="mx-auto w-full max-w-[1400px] px-5 pb-8 sm:px-8">
               <Pagination page={list.data.page} pageSize={list.data.pageSize} total={list.data.total} onPage={setListPage} label="deals" />
@@ -477,7 +482,17 @@ function DealCard({ deal, onOpen, overlay }: { deal: Deal; onOpen?: () => void; 
 
 // List
 
-function ListView({ deals, stages, onOpen }: { deals: Deal[]; stages: PipelineStage[]; onOpen: (id: string) => void }) {
+function ListView({
+  deals,
+  stages,
+  onOpen,
+  onCreate,
+}: {
+  deals: Deal[]
+  stages: PipelineStage[]
+  onOpen: (id: string) => void
+  onCreate: () => void
+}) {
   const sorted = [...deals].sort((a, b) => b.updatedAt - a.updatedAt)
   const [selected, setSelected] = useState<string[]>([])
   const toggle = (id: string) => setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -524,7 +539,19 @@ function ListView({ deals, stages, onOpen }: { deals: Deal[]; stages: PipelineSt
             ))}
           </tbody>
         </table>
-        {deals.length === 0 && <EmptyState icon={<Handshake />} title="No deals yet" description="Deals move through stages from lead to won." />}
+        {deals.length === 0 && (
+          <EmptyState
+            icon={<Handshake />}
+            title="No deals yet"
+            description="Deals move through stages from lead to won."
+            action={
+              <Button variant="primary" onClick={onCreate}>
+                <Plus />
+                New deal
+              </Button>
+            }
+          />
+        )}
       </div>
     </div>
   )

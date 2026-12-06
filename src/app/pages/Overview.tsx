@@ -2,6 +2,7 @@ import { ArrowDownRight, ArrowUpRight, BarChart3, MessageSquare, Users } from 'l
 import { Link } from 'react-router'
 
 import { AreaChart, StageBars } from '../components/charts'
+import { GettingStarted } from '../components/Checklist'
 import { ForecastWidget, GoalGauges } from '../components/Differentiators'
 import { Badge, Card, Checkbox, EmptyState, ErrorState, PageHeader, Skeleton } from '../components/ui'
 import { activityIcon } from '../lib/activity'
@@ -51,6 +52,8 @@ export function Overview() {
   return (
     <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
       <PageHeader title={`${greeting}${first ? `, ${first}` : ''}`} subtitle="Here is where things stand across your pipeline." />
+
+      <GettingStarted />
 
       <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {error ? (

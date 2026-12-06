@@ -4,6 +4,7 @@ import type {
   Activity,
   AiDraft,
   AuditEvent,
+  Checklist,
   Company,
   Contact,
   CustomField,
@@ -29,7 +30,7 @@ import type {
   Webhook,
 } from '../../shared/types'
 import type { Page } from '../../shared/pagination'
-import { firebaseAuth, signOut } from './firebase'
+import { currentIdToken, signOutFromFirebase } from './firebase'
 import { ApiError, parseResponse, request, type RequestInitWithJson } from './request'
 
 export { ApiError }
@@ -41,16 +42,7 @@ export { ApiError }
 const inDemo = () => typeof window !== 'undefined' && window.location.pathname.startsWith('/demo')
 
 /** The current Firebase ID token, optionally force-refreshed. Null when signed out. */
-async function currentToken(forceRefresh = false): Promise<string | null> {
-  const auth = firebaseAuth()
-  const user = auth?.currentUser
-  if (!user) return null
-  try {
-    return await user.getIdToken(forceRefresh)
-  } catch {
-    return null
-  }
-}
+const currentToken = (forceRefresh = false) => currentIdToken(forceRefresh)
 
 /** Full-page redirect so every cache and in-flight query is dropped with it. */
 function redirectToSignIn(): void {
@@ -61,8 +53,7 @@ function redirectToSignIn(): void {
 }
 
 async function endSession(): Promise<void> {
-  const auth = firebaseAuth()
-  if (auth) await signOut(auth).catch(() => undefined)
+  await signOutFromFirebase().catch(() => undefined)
   redirectToSignIn()
 }
 
@@ -109,6 +100,13 @@ const qs = (params: Record<string, string | number | undefined>) => {
 // Queries
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false, staleTime: 60_000 })
+
+/** The Overview getting-started card: derived steps plus the dismissal flag. */
+export const useChecklist = () =>
+  useQuery({ queryKey: ['checklist'], queryFn: () => api<Checklist>('/checklist'), staleTime: 30_000 })
+
+export const useDismissChecklist = () =>
+  useApiMutation(() => api('/checklist/dismiss', { method: 'POST' }), ['checklist'])
 
 /** The free-plan meters; refreshed often so a cap is visible before it is hit. */
 export const useUsage = () =>

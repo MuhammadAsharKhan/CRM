@@ -33,6 +33,7 @@ A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as
 | **AI drafting (optional)** | With the Workers AI binding, `POST /api/ai/draft` drafts a follow-up, an account summary or a next step from the record's public fields and its last five activities. A hard per-workspace cap (50 calls/day) is enforced through `ai_usage` (429 when spent). Without the binding the API answers `503 ai_unavailable` and `/me` reports `ai.available: false`, so the buttons disappear. Drafts are editable. |
 | **Settings** | Rename workspace, see free-plan usage meters, manage custom fields, pipelines, email templates, cadences, rotting threshold, goals, share links, webhooks, the audit log, lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
 | **Accounts** | Firebase sign-in with Google or email/password, an invitation flow (`/invite/:token`), and a three-step onboarding that names the workspace, picks its timezone, chooses sample data and invites teammates. |
+| **Getting started** | A dismissible card on the Overview for a new workspace: add a company, a contact, a deal, invite a teammate, connect email, publish a form. Each step is derived from real data (`GET /api/checklist`), links to the action, and the dismissal is stored on the workspace so the card never returns. |
 | **Marketing + demo** | A public landing page at `/`, and `/demo` — a seeded, read-only workspace anyone can browse before signing up. |
 
 ---
@@ -81,7 +82,8 @@ Every `/api/*` request must carry a Firebase ID token (`Authorization: Bearer <i
 | `migrate:remote` | same runner against the deployed D1 (needs wrangler auth) |
 | `preview` | `vite preview` (static assets only; no Worker) |
 | `typecheck` | `tsc --noEmit` |
-| `test` | `bun test tests` |
+| `test` | `node scripts/test.mjs` — migrate, start Vite on `127.0.0.1:5299`, run `node --test` serially |
+| `seed` | `node scripts/seed-demo.mjs` — idempotently creates the two populated demo workspaces (`Acme Robotics`, `Northwind Studio`) in local D1 |
 
 > `tests/auth.test.ts` imports from `bun:test`, so the test script needs Bun. Typecheck and build run fine on Node.
 

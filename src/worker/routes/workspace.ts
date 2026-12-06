@@ -4,13 +4,14 @@ import { fail, readJson } from '../http'
 import { privateJson } from '../auth'
 import { ACTIVITY_SELECT, TASK_SELECT, mapActivity, mapTask, now } from '../db'
 import type { AppContext } from '../env'
+import { emailProvider } from '../email'
 import { clearWorkspace, seedWorkspace } from '../seed'
 import { forbidUnless } from '../permissions'
 import { defaultPipelineId, stagesFor } from '../pipelines'
 import { markOnboarded, renameWorkspace } from '../tenancy'
 import { INVITABLE_ROLES, createInvitation, isInviteEmail, normalizeEmail } from './invitations'
 import { isValidTimeZone, monthKeyInZone, monthLabel, recentMonthKeys } from '../time'
-import type { Me, Overview, Role } from '../../shared/types'
+import type { Checklist, ChecklistItem, Me, Overview, Role } from '../../shared/types'
 import { parseAutomationSettings, parseWorkspaceName } from '../../shared/schemas'
 import { readPaging } from '../../shared/pagination'
 
@@ -174,6 +175,55 @@ workspace.delete('/workspace/data', async (c) => {
  * workspace's calendar date. A UTC server would otherwise report the wrong
  * month for any workspace that is not on UTC around midnight.
  */
+/**
+ * The getting-started card. Every step is true or false from the workspace's own
+ * data, so the card reflects reality however the records were created; only the
+ * dismissal is stored. Demo visitors never see it (they cannot act on it).
+ */
+workspace.get('/checklist', async (c) => {
+  const db = c.get('db')
+  const ws = c.get('workspace')
+  const [counts, dismissed] = await db.batch([
+    db.prepare(
+      `SELECT (SELECT COUNT(*) FROM companies WHERE workspace_id = ?1) AS companies,
+              (SELECT COUNT(*) FROM contacts WHERE workspace_id = ?1) AS contacts,
+              (SELECT COUNT(*) FROM deals WHERE workspace_id = ?1) AS deals,
+              (SELECT COUNT(*) FROM lead_forms WHERE workspace_id = ?1) AS forms,
+              (SELECT COUNT(*) FROM memberships WHERE workspace_id = ?1 AND status = 'active') AS members,
+              (SELECT COUNT(*) FROM invitations WHERE workspace_id = ?1 AND status = 'pending') AS invitations`,
+    ).bind(ws.id),
+    db.prepare(`SELECT checklist_dismissed_at FROM workspaces WHERE id = ?`).bind(ws.id),
+  ])
+  const row = counts.results[0] as {
+    companies: number
+    contacts: number
+    deals: number
+    forms: number
+    members: number
+    invitations: number
+  }
+  const items: ChecklistItem[] = [
+    { key: 'company', label: 'Add your first company', href: '/companies', done: Number(row.companies) > 0 },
+    { key: 'contact', label: 'Add a contact', href: '/contacts', done: Number(row.contacts) > 0 },
+    { key: 'deal', label: 'Create a deal', href: '/deals', done: Number(row.deals) > 0 },
+    { key: 'teammate', label: 'Invite a teammate', href: '/settings', done: Number(row.members) > 1 || Number(row.invitations) > 0 },
+    { key: 'email', label: 'Connect your email provider', href: '/settings', done: emailProvider(c.env) !== null },
+    { key: 'form', label: 'Publish a lead form', href: '/settings', done: Number(row.forms) > 0 },
+  ]
+  const body: Checklist = {
+    dismissed: (dismissed.results[0] as { checklist_dismissed_at: number | null } | undefined)?.checklist_dismissed_at != null,
+    completed: items.every((item) => item.done),
+    items,
+  }
+  return privateJson(c, body)
+})
+
+/** Dismissing is permanent for the workspace, so the card never reappears. */
+workspace.post('/checklist/dismiss', async (c) => {
+  await c.get('db').prepare(`UPDATE workspaces SET checklist_dismissed_at = ? WHERE id = ?`).bind(now(), c.get('workspace').id).run()
+  return privateJson(c, { dismissed: true })
+})
+
 workspace.get('/overview', async (c) => {
   const db = c.get('db')
   const workspaceId = c.get('workspace').id

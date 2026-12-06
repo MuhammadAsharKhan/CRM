@@ -10,6 +10,7 @@ React app and a Hono JSON API, with D1 for data and R2 for files.
 bun install        # or: npm install --no-package-lock
 cp .env.example .env  # then fill in the Firebase web app config
 npm run migrate    # create/upgrade the local D1 schema
+node scripts/seed-demo.mjs  # optional: two populated demo workspaces
 bun run dev        # http://localhost:5173 with local D1 and R2 (Miniflare)
 bun run build      # dist/client (assets) + dist/crm/index.js (Worker)
 bun run typecheck  # tsc --noEmit

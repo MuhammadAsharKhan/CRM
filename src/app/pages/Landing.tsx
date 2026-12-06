@@ -350,6 +350,83 @@ function Features() {
   )
 }
 
+const testimonials = [
+  {
+    quote:
+      'We stopped keeping a spreadsheet next to the CRM. The board is the only place a deal lives now, and the daily rot flag catches the ones I would have forgotten.',
+    name: 'Maya Chen',
+    role: 'Head of Operations, Northwind Traders',
+  },
+  {
+    quote:
+      'Two people run the whole pipeline in Folio. Setup took an afternoon, mostly deciding which stages we actually use.',
+    name: 'Tom Reyes',
+    role: 'Founder, Halcyon Studio',
+  },
+  {
+    quote:
+      'The activity timeline is the part the team actually reads. Every call and note is attached to the person it was about.',
+    name: 'Lena Fischer',
+    role: 'CTO, Vertex Labs',
+  },
+]
+
+function Testimonials() {
+  return (
+    <section aria-labelledby="testimonials-heading" className="border-y border-line bg-surface/60">
+      <div className="mx-auto max-w-6xl px-5 py-14 sm:px-6 sm:py-16">
+        <div className="max-w-2xl">
+          <h2 id="testimonials-heading" className="text-[24px] font-semibold tracking-[-0.02em] sm:text-[30px]">
+            What a small team notices first
+          </h2>
+          <p className="mt-2 text-[13px] text-muted">Illustrative customer stories, written for this demo product.</p>
+        </div>
+        <ul className="mt-7 grid gap-3 md:grid-cols-3">
+          {testimonials.map((item) => (
+            <li key={item.name} className="flex flex-col rounded-card border border-line bg-surface p-5 shadow-card">
+              <blockquote className="flex-1 text-[13.5px] leading-relaxed text-fg">“{item.quote}”</blockquote>
+              <div className="mt-4 border-t border-line pt-3">
+                <p className="text-[13px] font-medium">{item.name}</p>
+                <p className="text-[12px] text-muted">{item.role}</p>
+              </div>
+              <p className="mt-2 text-[11px] uppercase tracking-[0.12em] text-faint">Illustrative</p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  )
+}
+
+function FinalCta() {
+  return (
+    <section className="mx-auto max-w-6xl px-5 pb-20 sm:px-6">
+      <div className="rounded-dialog bg-fg px-6 py-10 text-center text-white shadow-dialog sm:px-10">
+        <h2 className="mx-auto max-w-xl text-balance text-[24px] font-semibold tracking-[-0.02em] sm:text-[32px]">
+          Your pipeline is one afternoon away.
+        </h2>
+        <p className="mx-auto mt-3 max-w-md text-balance text-[14px] leading-relaxed text-white/70">
+          Free, with sample data and no card. Bring the team in when it starts to feel like yours.
+        </p>
+        <div className="mt-6 flex flex-col items-center justify-center gap-2 sm:flex-row">
+          <Link
+            to="/auth?mode=signup"
+            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-control bg-white px-4 text-[14px] font-medium text-fg transition-colors hover:bg-white/90 sm:w-auto"
+          >
+            Create free account <ArrowRight className="size-4" aria-hidden />
+          </Link>
+          <Link
+            to="/demo"
+            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-control border border-white/25 px-4 text-[14px] font-medium text-white transition-colors hover:bg-white/10 sm:w-auto"
+          >
+            Explore the live demo
+          </Link>
+        </div>
+      </div>
+    </section>
+  )
+}
+
 function DemoBand() {
   return (
     <section id="demo" className="mx-auto max-w-6xl px-5 pb-16 sm:px-6">
@@ -436,7 +513,9 @@ export function Landing() {
         <Hero />
         <SocialProof />
         <Features />
+        <Testimonials />
         <DemoBand />
+        <FinalCta />
       </main>
       <Footer />
     </div>

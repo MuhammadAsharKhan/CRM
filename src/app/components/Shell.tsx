@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Building2, CheckSquare, ChevronDown, Handshake, LayoutGrid, LogOut, Menu as MenuIcon, Search, Settings, Users, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 
 import { useMe } from '../lib/api'
@@ -8,8 +8,11 @@ import { signOutOfApp } from '../lib/auth'
 import { cx } from '../lib/cx'
 import { useHref } from '../lib/nav'
 import { NotificationsBell } from './Automation'
-import { CommandPalette } from './CommandPalette'
 import { Avatar, Button, Menu } from './ui'
+
+// The palette owns its index of every record, so it loads on first open instead
+// of on every app start.
+const CommandPalette = lazy(() => import('./CommandPalette').then((module) => ({ default: module.CommandPalette })))
 
 const links = [
   { to: '/overview', label: 'Overview', icon: LayoutGrid, end: true },
@@ -37,16 +40,36 @@ export function Shell() {
 
   useEffect(() => setMobileOpen(false), [location.pathname])
 
+  const lastG = useRef(0)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPaletteOpen((v) => !v)
+        return
+      }
+      // Chords only without modifiers and never while somebody is typing.
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+
+      const key = e.key.toLowerCase()
+      if (key === 'g') {
+        lastG.current = Date.now()
+        return
+      }
+      const chord = Date.now() - lastG.current < 900
+      lastG.current = 0
+      if (!chord) return
+      const go: Record<string, string> = { c: '/contacts', d: '/deals', t: '/tasks', o: '/overview' }
+      if (go[key]) {
+        e.preventDefault()
+        navigate(href(go[key]))
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [navigate, href])
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -176,7 +199,9 @@ export function Shell() {
         </div>
       </main>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <Suspense fallback={null}>
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      </Suspense>
     </div>
   )
 }

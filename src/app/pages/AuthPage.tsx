@@ -4,12 +4,10 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
 
 import { useAuth } from '../lib/auth'
 import {
-  GoogleAuthProvider,
-  createUserWithEmailAndPassword,
-  firebaseAuth,
   firebaseConfigured,
-  signInWithEmailAndPassword,
-  signInWithPopup,
+  signInWithEmailPassword,
+  signInWithGoogle,
+  signUpWithEmailPassword,
 } from '../lib/firebase'
 
 type Mode = 'signin' | 'signup'
@@ -75,7 +73,6 @@ export function AuthPage() {
 
   if (ready && user) return <Navigate to={next} replace />
 
-  const auth = firebaseAuth()
 
   const run = async (kind: 'google' | 'email', action: () => Promise<unknown>) => {
     setError(null)
@@ -91,20 +88,16 @@ export function AuthPage() {
   }
 
   const onGoogle = () => {
-    if (!auth) return
-    const provider = new GoogleAuthProvider()
-    provider.setCustomParameters({ prompt: 'select_account' })
-    void run('google', () => signInWithPopup(auth, provider))
+    if (!firebaseConfigured) return
+    void run('google', () => signInWithGoogle())
   }
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
-    if (!auth) return
+    if (!firebaseConfigured) return
     const trimmed = email.trim()
     void run('email', () =>
-      mode === 'signup'
-        ? createUserWithEmailAndPassword(auth, trimmed, password)
-        : signInWithEmailAndPassword(auth, trimmed, password),
+      mode === 'signup' ? signUpWithEmailPassword(trimmed, password) : signInWithEmailPassword(trimmed, password),
     )
   }
 
@@ -162,7 +155,7 @@ export function AuthPage() {
             <button
               type="button"
               onClick={onGoogle}
-              disabled={!auth || busy !== null}
+              disabled={!firebaseConfigured || busy !== null}
               className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-control border border-line-strong bg-surface text-[14px] font-medium shadow-card transition-colors hover:bg-surface-2 disabled:opacity-60"
             >
               {busy === 'google' ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <GoogleMark />}
@@ -211,7 +204,7 @@ export function AuthPage() {
               </div>
               <button
                 type="submit"
-                disabled={!auth || busy !== null}
+                disabled={!firebaseConfigured || busy !== null}
                 className="mt-1 inline-flex h-10 w-full items-center justify-center gap-2 rounded-control bg-fg text-[14px] font-medium text-white transition-colors hover:bg-[#26262c] disabled:opacity-60"
               >
                 {busy === 'email' ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Mail className="size-4" aria-hidden />}

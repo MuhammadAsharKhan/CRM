@@ -219,25 +219,44 @@ export function ErrorState({
 }) {
   const status = (error as { status?: number } | null | undefined)?.status
   const message = error instanceof Error ? error.message : 'Something went wrong.'
-  const forbidden = status === 401 || status === 403
+  // The status decides what the person can do next, not just what went wrong.
+  const signedOut = status === 401
+  const forbidden = status === 403
   const missing = status === 404
+  const capped = status === 429 || status === 503
 
   return (
     <div className={cx('flex flex-col items-center justify-center text-center', compact ? 'px-4 py-8' : 'px-6 py-16')}>
-      <div className={cx('grid place-items-center rounded-card text-muted', compact ? 'mb-3 size-9' : 'mb-4 size-12', forbidden ? 'bg-warning/10 text-warning' : 'bg-surface-2')}>
-        {forbidden ? <Lock className={compact ? 'size-4' : 'size-5'} /> : missing ? <SearchX className={compact ? 'size-4' : 'size-5'} /> : <CloudOff className={compact ? 'size-4' : 'size-5'} />}
+      <div className={cx('grid place-items-center rounded-card text-muted', compact ? 'mb-3 size-9' : 'mb-4 size-12', forbidden || capped ? 'bg-warning/10 text-warning' : 'bg-surface-2')}>
+        {signedOut || forbidden ? <Lock className={compact ? 'size-4' : 'size-5'} /> : missing ? <SearchX className={compact ? 'size-4' : 'size-5'} /> : <CloudOff className={compact ? 'size-4' : 'size-5'} />}
       </div>
       <p className={cx('font-medium', compact ? 'text-[13.5px]' : 'text-[15px]')}>
-        {forbidden ? 'No access' : missing ? notFoundTitle : "Couldn't load this"}
+        {signedOut ? 'Sign in to continue' : forbidden ? 'No access' : missing ? notFoundTitle : status === 429 ? 'Free plan limit' : status === 503 ? 'Setup needed' : "Couldn't load this"}
       </p>
       <p className={cx('mt-1 max-w-sm text-muted', compact ? 'text-[12.5px]' : 'text-[13.5px]')}>
-        {forbidden ? 'You do not have permission to see this. Ask the workspace owner for access.' : missing ? 'It may have been deleted, or the link is wrong.' : message}
+        {signedOut
+          ? 'Your session ended. Sign in again and this page will reopen.'
+          : forbidden
+            ? 'You do not have permission to see this. Ask the workspace owner for access.'
+            : missing
+              ? 'It may have been deleted, or the link is wrong.'
+              : message}
       </p>
-      {onRetry && !forbidden && (
-        <Button size="sm" className="mt-4" onClick={onRetry}>
-          <RotateCcw />
-          Try again
-        </Button>
+      {signedOut ? (
+        <a
+          href={`/auth?next=${encodeURIComponent(typeof window === 'undefined' ? '/' : window.location.pathname)}`}
+          className="mt-4 inline-flex h-8 items-center rounded-tile bg-fg px-3 text-[13px] font-medium text-white"
+        >
+          Sign in
+        </a>
+      ) : (
+        onRetry &&
+        !forbidden && (
+          <Button size="sm" className="mt-4" onClick={onRetry}>
+            <RotateCcw />
+            Try again
+          </Button>
+        )
       )}
     </div>
   )

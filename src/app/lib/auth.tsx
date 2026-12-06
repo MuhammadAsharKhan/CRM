@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 
 import type { User } from 'firebase/auth'
 
-import { firebaseAuth, firebaseConfigured, onIdTokenChanged, signOut } from './firebase'
+import { firebaseConfigured, signOutFromFirebase, watchAuth } from './firebase'
 
 interface AuthState {
   user: User | null
@@ -27,12 +27,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   })
 
   useEffect(() => {
-    const auth = firebaseAuth()
-    if (!auth) {
+    if (!firebaseConfigured) {
       setState({ user: null, ready: true, configured: false })
       return
     }
-    return onIdTokenChanged(auth, (user) => setState({ user, ready: true, configured: true }))
+    // The SDK loads after the first paint; until it answers, `ready` stays false.
+    let stop: (() => void) | undefined
+    let cancelled = false
+    void watchAuth((user) => setState({ user, ready: true, configured: true })).then((unsubscribe) => {
+      if (cancelled) unsubscribe()
+      else stop = unsubscribe
+    })
+    return () => {
+      cancelled = true
+      stop?.()
+    }
   }, [])
 
   return <AuthContext.Provider value={state}>{children}</AuthContext.Provider>
@@ -46,6 +55,5 @@ export function useAuth(): AuthState {
 
 /** Signs out of Firebase. The API client and query cache are reset by the caller. */
 export async function signOutOfApp(): Promise<void> {
-  const auth = firebaseAuth()
-  if (auth) await signOut(auth)
+  await signOutFromFirebase()
 }
