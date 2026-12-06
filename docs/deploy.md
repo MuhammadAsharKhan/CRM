@@ -193,7 +193,7 @@ with `node scripts/seed-demo.mjs --remote`.
 ```console
 $ curl -s -o /tmp/landing.html -w "status=%{http_code} type=%{content_type}\n" https://crm.muhammadashar.workers.dev/
 status=200 type=text/html
-<title>Folio — customer relationships, in one place</title>
+<title>Trellis — customer relationships, in one place</title>
 
 $ curl -s -w "\nstatus=%{http_code}\n" https://crm.muhammadashar.workers.dev/api/health
 {"ok":true,"status":"ok","appVersion":"0.1.0",

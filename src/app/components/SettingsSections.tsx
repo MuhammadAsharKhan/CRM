@@ -324,7 +324,7 @@ export function LeadFormsSettings() {
   const forms = data?.items ?? []
   const origin = typeof window === 'undefined' ? '' : window.location.origin
   const embed = snippet
-    ? `<!-- Folio lead form: ${snippet.name} -->\n<div id="folio-form-${snippet.slug}"></div>\n<script>\n  (function () {\n    var frame = document.createElement('iframe');\n    frame.src = ${JSON.stringify(`${origin}/f/${snippet.slug}`)};\n    frame.title = ${JSON.stringify(snippet.name)};\n    frame.style.cssText = 'width:100%;max-width:460px;height:560px;border:0';\n    document.getElementById('folio-form-${snippet.slug}').appendChild(frame);\n  })();\n</script>`
+    ? `<!-- Trellis lead form: ${snippet.name} -->\n<div id="trellis-form-${snippet.slug}"></div>\n<script>\n  (function () {\n    var frame = document.createElement('iframe');\n    frame.src = ${JSON.stringify(`${origin}/f/${snippet.slug}`)};\n    frame.title = ${JSON.stringify(snippet.name)};\n    frame.style.cssText = 'width:100%;max-width:460px;height:560px;border:0';\n    document.getElementById('trellis-form-${snippet.slug}').appendChild(frame);\n  })();\n</script>`
     : ''
 
   return (

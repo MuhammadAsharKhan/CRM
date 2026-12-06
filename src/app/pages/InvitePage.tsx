@@ -71,7 +71,7 @@ export function InvitePage() {
   const card = (children: React.ReactNode) => (
     <div className="h-full overflow-y-auto bg-bg">
       <div className="mx-auto flex min-h-full max-w-[480px] flex-col justify-center px-5 py-10">
-        <Link to="/" className="mb-8 inline-flex w-fit items-center gap-2.5" aria-label="Folio home">
+        <Link to="/" className="mb-8 inline-flex w-fit items-center gap-2.5" aria-label="Trellis home">
           <span className="grid size-8 place-items-center rounded-[10px] bg-fg text-white">
             <svg viewBox="0 0 24 24" className="size-[18px]" fill="currentColor" aria-hidden>
               <circle cx="9" cy="9" r="3.2" />
@@ -80,7 +80,7 @@ export function InvitePage() {
               <path d="M14 14.5c.5-2 1.8-3 3-3s2.5 1 3 3z" />
             </svg>
           </span>
-          <span className="text-[15px] font-semibold tracking-tight">Folio</span>
+          <span className="text-[15px] font-semibold tracking-tight">Trellis</span>
         </Link>
         <div className="rounded-card border border-line bg-surface p-6 shadow-card sm:p-7">{children}</div>
       </div>
@@ -114,7 +114,7 @@ export function InvitePage() {
           to="/"
           className="mt-5 inline-flex h-10 items-center gap-1.5 rounded-control bg-fg px-4 text-[13.5px] font-medium text-white transition-colors hover:bg-[#26262c]"
         >
-          Go to Folio
+          Go to Trellis
           <ArrowRight className="size-4" aria-hidden />
         </Link>
       </div>,

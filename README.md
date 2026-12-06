@@ -1,8 +1,9 @@
-# CRM
+# Trellis
 
-A single-workspace CRM: overview dashboard, contacts, companies, a drag-and-drop
-deal board, tasks, notes and file attachments. One Cloudflare Worker serves the
-React app and a Hono JSON API, with D1 for data and R2 for files.
+Trellis is a single-workspace CRM: overview dashboard, contacts, companies, a
+drag-and-drop deal board, tasks, notes and file attachments. One Cloudflare
+Worker serves the React app and a Hono JSON API, with D1 for data and R2 for
+files.
 
 ## Run it
 

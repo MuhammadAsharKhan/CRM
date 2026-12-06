@@ -173,7 +173,7 @@ export function Onboarding() {
               <path d="M14 14.5c.5-2 1.8-3 3-3s2.5 1 3 3z" />
             </svg>
           </span>
-          <span className="text-[15px] font-semibold tracking-tight">Folio</span>
+          <span className="text-[15px] font-semibold tracking-tight">Trellis</span>
         </div>
 
         <ol className="mt-8 flex items-center gap-2" aria-label="Setup progress">

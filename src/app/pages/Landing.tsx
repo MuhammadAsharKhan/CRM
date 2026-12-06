@@ -90,7 +90,7 @@ function ProductMockup() {
   return (
     <div
       role="img"
-      aria-label="The Folio dashboard: a revenue chart, pipeline totals and a deal board with cards in qualified, proposal and negotiation."
+      aria-label="The Trellis dashboard: a revenue chart, pipeline totals and a deal board with cards in qualified, proposal and negotiation."
       className="overflow-hidden rounded-dialog border border-line bg-surface shadow-dialog"
     >
       <div aria-hidden="true">
@@ -100,7 +100,7 @@ function ProductMockup() {
           <span className="round size-2 bg-line-strong" />
           <span className="round size-2 bg-line-strong" />
           <span className="ml-3 hidden h-5 flex-1 items-center rounded-[6px] bg-surface px-2 text-[10px] text-faint sm:flex">
-            app.folio.dev/overview
+            app.trellis.dev/overview
           </span>
         </div>
 
@@ -111,7 +111,7 @@ function ProductMockup() {
               <span className="grid size-4 place-items-center rounded-[5px] bg-fg text-white">
                 <Users className="size-2.5" />
               </span>
-              <span className="text-[10px] font-semibold">Folio</span>
+              <span className="text-[10px] font-semibold">Trellis</span>
             </div>
             {['Overview', 'Contacts', 'Companies', 'Deals', 'Tasks'].map((item, i) => (
               <span
@@ -206,9 +206,9 @@ function Header() {
   return (
     <header className="sticky top-0 z-30 border-b border-line/80 bg-bg/85 backdrop-blur-md">
       <div className="mx-auto flex h-15 max-w-6xl items-center gap-2.5 px-4 sm:gap-3 sm:px-6">
-        <Link to="/" className="flex items-center gap-2.5" aria-label="Folio home">
+        <Link to="/" className="flex items-center gap-2.5" aria-label="Trellis home">
           <Logo />
-          <span className="text-[15px] font-semibold tracking-tight">Folio</span>
+          <span className="text-[15px] font-semibold tracking-tight">Trellis</span>
         </Link>
         <nav aria-label="Main" className="ml-6 hidden items-center gap-1 md:flex">
           {[
@@ -258,7 +258,7 @@ function Hero() {
           Every conversation, deal and follow-up in one calm place.
         </h1>
         <p className="mx-auto mt-5 max-w-xl text-balance text-[15px] leading-relaxed text-muted sm:text-[16.5px]">
-          Folio is the CRM for small teams who would rather sell than maintain a CRM. Contacts, a
+          Trellis is the CRM for small teams who would rather sell than maintain a CRM. Contacts, a
           pipeline that moves, and notes that stay attached to the person they are about.
         </p>
         <div className="mt-7 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
@@ -294,7 +294,7 @@ function SocialProof() {
     <section aria-labelledby="proof-heading" className="border-y border-line bg-surface/60">
       <div className="mx-auto max-w-6xl px-5 py-8 sm:px-6">
         <h2 id="proof-heading" className="text-center text-[12px] font-medium uppercase tracking-[0.14em] text-muted">
-          Teams run their week on Folio
+          Teams run their week on Trellis
         </h2>
         <ul className="mt-5 flex flex-wrap items-center justify-center gap-x-8 gap-y-3">
           {logos.map((name) => (
@@ -359,7 +359,7 @@ const testimonials = [
   },
   {
     quote:
-      'Two people run the whole pipeline in Folio. Setup took an afternoon, mostly deciding which stages we actually use.',
+      'Two people run the whole pipeline in Trellis. Setup took an afternoon, mostly deciding which stages we actually use.',
     name: 'Tom Reyes',
     role: 'Founder, Halcyon Studio',
   },
@@ -474,7 +474,7 @@ function Footer() {
       <div className="mx-auto flex max-w-6xl flex-col gap-6 px-5 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="flex items-center gap-2.5">
           <Logo />
-          <span className="text-[14px] font-semibold tracking-tight">Folio</span>
+          <span className="text-[14px] font-semibold tracking-tight">Trellis</span>
           <span className="ml-1 text-[12.5px] text-muted">Customer relationships, in one place.</span>
         </div>
         <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -494,7 +494,7 @@ function Footer() {
       </div>
       <div className="border-t border-line">
         <p className="mx-auto max-w-6xl px-5 py-4 text-[11.5px] text-muted sm:px-6">
-          © {new Date().getFullYear()} Folio. Data stays in your workspace.
+          © {new Date().getFullYear()} Trellis. Data stays in your workspace.
         </p>
       </div>
     </footer>

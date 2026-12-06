@@ -117,7 +117,7 @@ export function AuthPage() {
   return (
     <div className="h-full overflow-y-auto bg-bg">
       <div className="mx-auto flex min-h-full max-w-6xl flex-col px-5 py-6 sm:px-6">
-        <Link to="/" className="inline-flex w-fit items-center gap-2.5" aria-label="Folio home">
+        <Link to="/" className="inline-flex w-fit items-center gap-2.5" aria-label="Trellis home">
           <span className="grid size-8 place-items-center rounded-[10px] bg-fg text-white">
             <svg viewBox="0 0 24 24" className="size-[18px]" fill="currentColor" aria-hidden>
               <circle cx="9" cy="9" r="3.2" />
@@ -126,7 +126,7 @@ export function AuthPage() {
               <path d="M14 14.5c.5-2 1.8-3 3-3s2.5 1 3 3z" />
             </svg>
           </span>
-          <span className="text-[15px] font-semibold tracking-tight">Folio</span>
+          <span className="text-[15px] font-semibold tracking-tight">Trellis</span>
         </Link>
 
         <div className="flex flex-1 items-center justify-center py-8">
@@ -224,7 +224,7 @@ export function AuthPage() {
             </form>
 
             <p className="mt-5 text-center text-[13px] text-muted">
-              {signup ? 'Already have an account?' : 'New to Folio?'}{' '}
+              {signup ? 'Already have an account?' : 'New to Trellis?'}{' '}
               <button
                 type="button"
                 onClick={() => {
