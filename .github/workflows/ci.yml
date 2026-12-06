@@ -4,9 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# One run per branch: a new push supersedes an older run instead of queueing.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   checks:
+    name: typecheck, lint, test, audit, build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,13 +35,65 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Build
-        run: npm run build
+      # A statement touching a workspace-owned table without a workspace_id
+      # predicate must never merge. `npm test` also runs this, first.
+      - name: Tenant SQL lint
+        run: npm run check:tenant
 
-      # Starts the Worker dev server on :5299, applies migrations, then runs
-      # node:test against it (see scripts/test.mjs).
+      # Starts the Worker on :5299, applies migrations, then `node --test`.
       - name: Tests
         run: npm test
 
       - name: Dependency audit (high/critical)
         run: npm run audit
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify build output
+        run: test -f dist/crm/index.js && test -f dist/client/index.html
+
+  # Production deploy, only from main and only after every check is green.
+  # Requires repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+  deploy:
+    name: deploy production
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Apply remote migrations
+        run: npm run migrate:remote
+
+      # The guard: code ahead of the database means 503 migration_required for
+      # every visitor, so the deploy stops here instead of shipping it.
+      - name: Verify remote schema version
+        run: node scripts/check-schema.mjs --remote
+
+      - name: Build
+        run: npm run build
+
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy

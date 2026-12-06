@@ -6,6 +6,9 @@
 .env
 .env.*
 !.env.example
+# The production build's Firebase web config is public identifiers, not secrets;
+# it is committed so a clone, CI and the deploy build the same configured app.
+!.env.production
 .tmp
 .wrangler
 backups

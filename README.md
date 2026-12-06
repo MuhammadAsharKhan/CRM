@@ -11,10 +11,16 @@ bun install        # or: npm install --no-package-lock
 cp .env.example .env  # then fill in the Firebase web app config
 npm run migrate    # create/upgrade the local D1 schema
 node scripts/seed-demo.mjs  # optional: two populated demo workspaces
-bun run dev        # http://localhost:5173 with local D1 and R2 (Miniflare)
-bun run build      # dist/client (assets) + dist/crm/index.js (Worker)
-bun run typecheck  # tsc --noEmit
+npm run dev        # http://localhost:5173 with local D1 and R2 (Miniflare)
+npm run build      # dist/client (assets) + dist/crm/index.js (Worker)
+npm run typecheck  # tsc --noEmit
+npm test           # tenant-SQL lint → migrations → dev server → node --test
 ```
+
+`npm test` starts its own Worker on `127.0.0.1:5299` and needs no Firebase
+account: the suite mints unsigned emulator tokens and points the Worker at an
+emulator host through a temporary `.dev.vars` (a developer's own copy is backed
+up and restored).
 
 Signing in needs a Firebase project: create a web app, enable Google and
 email/password under Authentication → Sign-in method, and put its config in
@@ -60,38 +66,145 @@ The deployment also watches its own platform budget. Once a day's traffic passes
 work (AI drafts, imports, email sending) answers `503 service_busy` with a
 `Retry-After` until the reset, while normal reads and writes keep working.
 
-## Secrets
+## Configuration
 
-Nothing secret is committed. The Firebase web config in `.env` is public by
-design (it identifies the project, it does not authorise anything); the values
-below are the ones that are secret and live only in the deployment:
+Nothing secret is committed. Two kinds of value are involved.
 
-| Name | Required for | Where it goes |
-| --- | --- | --- |
-| `BREVO_API_KEY` | Sending email through Brevo (free tier) | `wrangler secret put BREVO_API_KEY` |
-| `RESEND_API_KEY` | Sending email through Resend (alternative to Brevo) | `wrangler secret put RESEND_API_KEY` |
-| `ERROR_REPORT_WEBHOOK` | Forwarding error reports to an external sink | `wrangler secret put ERROR_REPORT_WEBHOOK` |
-| `INSTANCE_ID` | Optional fixed name for this deployment in logs and `/api/health` | `wrangler secret put INSTANCE_ID` |
+**Public build-time variables** (`VITE_*`, compiled into the browser bundle).
+These identify the Firebase project; they do not authorise anything, and every
+visitor receives them, so they are safe to commit and to print. Put them in
+`.env` for local work and `.env.production` for `npm run build`:
+
+| Variable | Where to find it |
+| --- | --- |
+| `VITE_FIREBASE_API_KEY` | Firebase console → Project settings → Your apps → Web app config |
+| `VITE_FIREBASE_AUTH_DOMAIN` | same (`<project>.firebaseapp.com`) |
+| `VITE_FIREBASE_PROJECT_ID` | same — must equal the Worker's `FIREBASE_PROJECT_ID` |
+| `VITE_FIREBASE_APP_ID` | same (`1:…:web:…`) |
+| `VITE_FIREBASE_AUTH_EMULATOR_HOST` | local only (`127.0.0.1:9099`), never set in production |
+
+**Worker variables** (plain, in `wrangler.jsonc` `[vars]`): `FIREBASE_PROJECT_ID`
+(the audience every ID token is verified against) and `EMAIL_FROM` (the verified
+sender address for Brevo/Resend).
+
+**Secrets** live only in the deployment (`wrangler secret put <NAME>`):
+
+| Name | Required for |
+| --- | --- |
+| `BREVO_API_KEY` | Sending email through Brevo (free tier) |
+| `RESEND_API_KEY` | Sending email through Resend (alternative to Brevo) |
+| `ERROR_REPORT_WEBHOOK` | Forwarding error reports to an external sink |
+| `INSTANCE_ID` | A fixed deployment name in logs and `/api/health` |
 
 Without either email key, mail is drafted and never sent (the UI says so).
 Bindings are not secrets and are declared in `wrangler.jsonc`: `DB` (D1),
-`FILES` (R2), `FIREBASE_PUBLIC_JWK_CACHE_KV` (KV) and `AI` (Workers AI).
-`FIREBASE_PROJECT_ID` and `EMAIL_FROM` are plain variables, not secrets.
-Per-webhook signing secrets are generated per row and live in D1; only their
-value at creation time is shown once.
+`FILES` (R2), `PUBLIC_JWK_CACHE_KV` (KV, caches Google's signing keys) and `AI`
+(Workers AI). Per-webhook signing secrets are **generated per row** when the
+webhook is created, stored in D1 and shown once; there is no global webhook
+key to set, and none is needed because each endpoint gets its own HMAC secret.
 
-## Deploy
+## Firebase setup
 
 ```sh
-wrangler d1 create crm                 # paste the id into wrangler.jsonc
-wrangler r2 bucket create crm-files
-npm run migrate:remote                 # apply migrations to the deployed DB
+npx firebase login
+npx firebase projects:list                      # or: npx firebase projects:create crm-<suffix>
+npx firebase apps:create WEB "CRM web" --project <project-id>
+npx firebase apps:sdkconfig WEB <appId> --project <project-id>   # the VITE_* values
+```
+
+Then, in the console for that project:
+
+1. **Authentication → Sign-in method → Google → Enable.** Enable
+   Email/Password too if you want the email form; the UI offers both.
+2. **Authentication → Settings → Authorized domains → Add domain** and add the
+   deployed host, e.g. `crm.<subdomain>.workers.dev`. `localhost` is already
+   there; a custom domain must be added the same way. Without this the popup
+   fails with `auth/unauthorized-domain`.
+3. Copy the web app config into `.env` (local) and `.env.production` (build).
+   These are the `VITE_*` values above — public by design.
+4. Set the Worker's `FIREBASE_PROJECT_ID` in `wrangler.jsonc` to the same project.
+None of this needs a paid plan: Firebase Auth's Spark tier covers 50,000 MAU.
+
+## Cloudflare setup
+
+```sh
+npx wrangler login
+npx wrangler d1 create crm
+npx wrangler r2 bucket create crm-files
+npx wrangler kv namespace create PUBLIC_JWK_CACHE_KV
+```
+
+Paste the three printed ids into `wrangler.jsonc` (`d1_databases[0].database_id`,
+`kv_namespaces[0].id`; R2 is addressed by bucket name). The database id is not a
+secret — it is an account-local identifier — but the account API token is.
+
+## Migrate and deploy
+
+The order matters: back up, migrate, verify the schema, build, deploy, seed,
+smoke test. Deploying before migrating makes every request answer
+`503 migration_required`.
+
+```sh
+# 1. Back up the remote database first (plain SQL, restorable with --file)
+npx wrangler d1 export crm --remote --output="backups/crm-$(date -u +%Y%m%d-%H%M).sql"
+
+# 2. Apply migrations 0001 → latest
+npm run migrate:remote
+
+# 3. Guard: the code's SCHEMA_VERSION must equal the applied version
+npm run check:schema -- --remote
+
+# 4. Build with the production Firebase config, then deploy
+npm run build
 npx wrangler deploy
 ```
 
-`wrangler.jsonc` already routes `/api/*` to the Worker and everything else to the
-SPA assets. `deploy.json` is an optional prebuilt upload manifest
+CI runs the same sequence on every push to `main`
+(`.github/workflows/ci.yml`) and refuses to deploy if step 3 disagrees. It needs
+the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+`.github/workflows/backup.yml` exports the database nightly and keeps the SQL as
+an artifact for 30 days.
+
+The recorded production run — real ids, commands and output, including the
+Cloudflare and Firebase setup — is in [`docs/deploy.md`](docs/deploy.md).
+
+`wrangler.jsonc` routes `/api/*` to the Worker and everything else to the SPA
+assets. `deploy.json` is an optional prebuilt upload manifest
 (`dist/crm/index.js` + `dist/client`) if you would rather ship build output.
+
+## Database migrations
+
+Migrations are append-only: never edit one that has been applied anywhere.
+
+1. Add `migrations/0015_what_it_does.sql` (next number, four digits).
+2. Bump `SCHEMA_VERSION` in `src/worker/db.ts` to that number.
+3. `npm run migrate` locally, then `npm run check:schema`.
+4. `npm test` — it runs the tenant-SQL lint, applies migrations and the suite.
+5. `npm run migrate:remote`, `npm run check:schema -- --remote`, deploy.
+
+## Demo data
+
+- **Public read-only demo:** `GET /api/demo/me` creates `ws-demo` and seeds it on
+  first use; the 03:00 UTC cron clears and re-seeds it nightly. To seed it on a
+  fresh deployment, request `curl -s https://<worker>/api/demo/me`.
+- **Two fully populated workspaces** (Acme Robotics, Northwind Studio) for
+  screenshots: `node scripts/seed-demo.mjs` locally or
+  `node scripts/seed-demo.mjs --remote` against the deployed database. The script
+  is idempotent; sign-in for those owners still goes through Firebase.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `503 migration_required` | Code is ahead of the database. `npm run migrate:remote`, then `npm run check:schema -- --remote`, then redeploy. |
+| `503 database_missing` | No D1 binding. Create the database, paste its id into `wrangler.jsonc`, deploy again. |
+| `503 ai_unavailable` | The `AI` binding is missing or the model failed. Drafting is optional; everything else works. Redeploy with the `ai` block in `wrangler.jsonc`. |
+| `503 auth_not_configured` | `FIREBASE_PROJECT_ID` is unset or the `PUBLIC_JWK_CACHE_KV` binding is missing, so Google's keys cannot be cached. |
+| `401 unauthenticated` for a signed-in user | The browser is signed into a different Firebase project than the Worker verifies. `VITE_FIREBASE_PROJECT_ID` must equal `FIREBASE_PROJECT_ID`. |
+| `auth/unauthorized-domain` in the popup | Add the deployed host under Authentication → Settings → Authorized domains. |
+| `503 service_busy` | The deployment reached 90% of a daily platform budget. Expensive work pauses until 00:00 UTC; reads and writes continue. |
+| `402`/`429 plan_limit` | The workspace hit a free-plan cap; the response names the metric, limit and reset time. |
+| `403 read_only_demo` | A write was attempted against `/api/demo/*`, which is read-only by design. |
 
 ## Where things are
 

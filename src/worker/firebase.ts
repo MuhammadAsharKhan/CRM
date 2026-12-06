@@ -6,7 +6,7 @@ import type { Identity } from './identity'
 /** Thrown when the deployment has no Firebase project configured. */
 export class AuthNotConfiguredError extends Error {
   constructor() {
-    super('Firebase Authentication is not configured. Set FIREBASE_PROJECT_ID and the FIREBASE_PUBLIC_JWK_CACHE_KV binding.')
+    super('Firebase Authentication is not configured. Set FIREBASE_PROJECT_ID and the PUBLIC_JWK_CACHE_KV binding.')
     this.name = 'AuthNotConfiguredError'
   }
 }
@@ -42,12 +42,12 @@ class MemoryKeyStore implements KeyStorer {
 const keyStores = new WeakMap<object, KeyStorer>()
 
 function keyStoreFor(env: Env): KeyStorer {
-  if (env.FIREBASE_AUTH_EMULATOR_HOST && !env.FIREBASE_PUBLIC_JWK_CACHE_KV) return new MemoryKeyStore()
-  if (!env.FIREBASE_PUBLIC_JWK_CACHE_KV) throw new AuthNotConfiguredError()
-  let store = keyStores.get(env.FIREBASE_PUBLIC_JWK_CACHE_KV)
+  if (env.FIREBASE_AUTH_EMULATOR_HOST && !env.PUBLIC_JWK_CACHE_KV) return new MemoryKeyStore()
+  if (!env.PUBLIC_JWK_CACHE_KV) throw new AuthNotConfiguredError()
+  let store = keyStores.get(env.PUBLIC_JWK_CACHE_KV)
   if (!store) {
-    store = WorkersKVStoreSingle.getOrInitialize('firebase-public-jwks', env.FIREBASE_PUBLIC_JWK_CACHE_KV)
-    keyStores.set(env.FIREBASE_PUBLIC_JWK_CACHE_KV, store)
+    store = WorkersKVStoreSingle.getOrInitialize('firebase-public-jwks', env.PUBLIC_JWK_CACHE_KV)
+    keyStores.set(env.PUBLIC_JWK_CACHE_KV, store)
   }
   return store
 }

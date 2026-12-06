@@ -401,7 +401,7 @@ Every failure returns one envelope, never cached:
 
 ## 8. Security model
 
-**Authentication.** Every `/api/*` request must present `Authorization: Bearer <Firebase ID token>`. `requireAuth` verifies it with `firebase-auth-cloudflare-workers` (audience = `FIREBASE_PROJECT_ID`, issuer `https://securetoken.google.com/<project>`, expiry and `auth_time` checked, Google's public keys cached in `FIREBASE_PUBLIC_JWK_CACHE_KV`), then upserts `users` from `uid`/`email`/`name`/`picture` and resolves the workspace from `memberships`. Missing or invalid token → `401 unauthenticated`; no token is ever inferred from a header, cookie or body. `FIREBASE_AUTH_EMULATOR_HOST` accepts unsigned emulator tokens and is for local development only (the test runner sets it through Cloudflare's local-only `.dev.vars`).
+**Authentication.** Every `/api/*` request must present `Authorization: Bearer <Firebase ID token>`. `requireAuth` verifies it with `firebase-auth-cloudflare-workers` (audience = `FIREBASE_PROJECT_ID`, issuer `https://securetoken.google.com/<project>`, expiry and `auth_time` checked, Google's public keys cached in `PUBLIC_JWK_CACHE_KV`), then upserts `users` from `uid`/`email`/`name`/`picture` and resolves the workspace from `memberships`. Missing or invalid token → `401 unauthenticated`; no token is ever inferred from a header, cookie or body. `FIREBASE_AUTH_EMULATOR_HOST` accepts unsigned emulator tokens and is for local development only (the test runner sets it through Cloudflare's local-only `.dev.vars`).
 
 The React app has no sign-in screen yet: it must attach the ID token from the Firebase JS SDK before browser traffic will be accepted. That is the remaining frontend step.
 
@@ -453,7 +453,7 @@ Rules enforced in code:
 - `assets`: binding `ASSETS`, `not_found_handling: single-page-application`, `run_worker_first: true`
 - `d1_databases`: binding `DB`, database name `crm` — the committed `database_id` is a placeholder
 - `r2_buckets`: binding `FILES`, bucket `crm-files`
-- `kv_namespaces`: `FIREBASE_PUBLIC_JWK_CACHE_KV` — caches Google's signing keys between requests
+- `kv_namespaces`: `PUBLIC_JWK_CACHE_KV` — caches Google's signing keys between requests
 - `vars.FIREBASE_PROJECT_ID`: the Firebase project ID tokens must belong to (placeholder committed)
 - `triggers.crons`: `*/15 * * * *` (cadence steps and webhook deliveries), `0 7 * * *` (rotting deals) and `0 3 * * *` (nightly demo reset)
 - `ai`: binding `AI` (Workers AI). Optional: without it the AI buttons are hidden and `/api/ai/draft` answers `503 ai_unavailable`

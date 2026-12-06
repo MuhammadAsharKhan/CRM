@@ -21,7 +21,7 @@ export interface Env {
   /** Firebase project the ID tokens must belong to. */
   FIREBASE_PROJECT_ID?: string
   /** KV cache for Google's public signing keys; required outside the emulator. */
-  FIREBASE_PUBLIC_JWK_CACHE_KV?: KVNamespace
+  PUBLIC_JWK_CACHE_KV?: KVNamespace
   /** Set only for local development against the Firebase Auth emulator. */
   FIREBASE_AUTH_EMULATOR_HOST?: string
   /** Stable identity for this deployment, used in logs and `/api/health`. */

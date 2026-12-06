@@ -34,8 +34,14 @@ if (tenantSql.status !== 0) {
   process.exit(tenantSql.status ?? 1)
 }
 
+// Own Miniflare state, wiped per run: a developer's `npm run dev` serves the same
+// local D1/R2 otherwise, and two processes on one state directory lock each
+// other mid-suite. `CRM_PERSIST_STATE` is read by vite.config.ts.
+const persistDir = join(root, '.tmp', 'test-state')
+rmSync(persistDir, { recursive: true, force: true })
+
 console.log('▶ applying migrations to the local database')
-const migrate = run(process.execPath, ['scripts/migrate.mjs'])
+const migrate = run(process.execPath, ['scripts/migrate.mjs', '--persist-to', persistDir])
 if (migrate.status !== 0) {
   console.error('✖ migrations failed; tests need an up-to-date local database')
   process.exit(migrate.status ?? 1)
@@ -65,7 +71,7 @@ console.log(`▶ starting dev server on ${BASE}`)
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
   cwd: root,
   stdio: ['ignore', log, log],
-  env: { ...process.env, BROWSER: 'none' },
+  env: { ...process.env, BROWSER: 'none', CRM_PERSIST_STATE: persistDir },
 })
 
 function stopServer() {
