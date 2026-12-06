@@ -262,7 +262,12 @@ export function DealForm({
   }, [open, initial, defaults])
   const save = useApiMutation(
     (input: typeof form) => {
-      const payload = { ...input, value: Number(input.value) || 0 }
+      const payload = {
+        ...input,
+        value: Number(input.value) || 0,
+        // The date input is a calendar day; the API stores epoch milliseconds.
+        nextStepAt: input.nextStepAt ? new Date(`${input.nextStepAt}T12:00:00`).getTime() : null,
+      }
       return initial
         ? api<{ deal: Deal }>(`/deals/${initial.id}`, { method: 'PATCH', json: payload })
         : api<{ deal: Deal }>('/deals', { method: 'POST', json: payload })
@@ -345,6 +350,14 @@ export function DealForm({
         <Field label="Expected close">
           <FieldInput type="date" value={form.closeDate} onChange={(e) => setForm({ ...form, closeDate: e.target.value })} />
         </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Next step">
+            <FieldInput value={form.nextStep} maxLength={200} placeholder="Send the proposal" onChange={(e) => setForm({ ...form, nextStep: e.target.value })} />
+          </Field>
+          <Field label="Next step due">
+            <FieldInput type="date" value={form.nextStepAt} onChange={(e) => setForm({ ...form, nextStepAt: e.target.value })} />
+          </Field>
+        </div>
         <CustomFieldInputs entity="deal" values={form.customData} onChange={(customData) => setForm({ ...form, customData })} />
         {save.error && <p className="text-[13px] text-danger">{save.error.message}</p>}
       </form>
@@ -360,6 +373,8 @@ function blankDeal(initial?: Deal, defaults?: { stage?: Deal['stage']; contactId
     companyId: initial?.companyId ?? defaults?.companyId ?? '',
     contactId: initial?.contactId ?? defaults?.contactId ?? '',
     closeDate: initial?.closeDate ?? '',
+    nextStep: initial?.nextStep ?? '',
+    nextStepAt: initial?.nextStepAt ? new Date(initial.nextStepAt).toISOString().slice(0, 10) : '',
     pipelineId: initial?.pipelineId ?? '',
     customData: { ...(initial?.customData ?? {}) } as Record<string, CustomValue>,
   }

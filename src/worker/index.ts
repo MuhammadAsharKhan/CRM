@@ -11,7 +11,10 @@ import { contacts } from './routes/contacts'
 import { customFields } from './routes/custom-fields'
 import { data } from './routes/data'
 import { deals } from './routes/deals'
-import { demo, resetDemoWorkspace } from './routes/demo'
+import { demo } from './routes/demo'
+import { emailTemplates } from './routes/email-templates'
+import { notifications } from './routes/notifications'
+import { sequences } from './routes/sequences'
 import { duplicates } from './routes/duplicates'
 import { files } from './routes/files'
 import { leadFormPage, leadForms, publicForms } from './routes/forms'
@@ -22,6 +25,7 @@ import { tasks } from './routes/tasks'
 import { telemetry } from './routes/telemetry'
 import { workspace } from './routes/workspace'
 import { requirePermission } from './permissions'
+import { runScheduled } from './scheduled'
 import { rateLimit, securityHeaders } from './security'
 
 const app = new Hono<AppContext>()
@@ -71,6 +75,9 @@ api.route('/invitations', invitations)
 api.route('/custom-fields', customFields)
 api.route('/pipelines', pipelines)
 api.route('/lead-forms', leadForms)
+api.route('/email-templates', emailTemplates)
+api.route('/sequences', sequences)
+api.route('/notifications', notifications)
 // Import/export and duplicate detection both live at the API root: their paths
 // already carry the entity (/import/contacts, /export/deals.csv, /merge).
 api.route('/', data)
@@ -95,11 +102,12 @@ app.notFound((c) =>
     : c.env.ASSETS.fetch(c.req.raw),
 )
 
-// Scheduled handler for `triggers.crons` in wrangler.jsonc: the demo workspace is
-// cleared and re-seeded nightly so no visitor can leave anything behind.
+// Scheduled handler for `triggers.crons` in wrangler.jsonc. The pattern decides
+// the job: cadence steps every 15 minutes, deal rotting at 07:00, and the demo
+// reset at 03:00. Each job logs a structured line and is safe to re-run.
 export default {
   fetch: app.fetch,
-  scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
-    ctx.waitUntil(resetDemoWorkspace(env))
+  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
+    ctx.waitUntil(runScheduled(controller.cron, env))
   },
 }

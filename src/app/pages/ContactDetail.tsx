@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
 import { AssigneePicker, Attribution } from '../components/assignee'
+import { EnrollButton, EnrollmentStatus, UseTemplateButton } from '../components/Automation'
 import { CustomFieldValues } from '../components/CustomFields'
 import { DuplicateHint } from '../components/Duplicates'
 import { ContactForm, DealForm, TaskForm, statusLabel, statusTone } from '../components/forms'
@@ -100,6 +101,8 @@ export function ContactDetail() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <UseTemplateButton contactId={contact.id} />
+          <EnrollButton contactId={contact.id} />
           <Button onClick={() => setEditing(true)}>
             <Pencil />
             Edit
@@ -163,6 +166,7 @@ export function ContactDetail() {
               <Attribution assigneeId={contact.assigneeId} createdBy={contact.createdBy} updatedBy={contact.updatedBy} />
               {(data.customFields?.length ?? 0) > 0 && <CustomFieldValues definitions={data.customFields} data={contact.customData} />}
               <DuplicateHint entity="contacts" id={contact.id} label="This contact" />
+              <EnrollmentStatus contactId={contact.id} />
               <p className="text-[12.5px] text-faint">Added {longDate(contact.createdAt)}</p>
             </div>
           </section>

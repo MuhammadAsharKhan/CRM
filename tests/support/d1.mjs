@@ -13,6 +13,9 @@ const normalize = (value) => {
 
 function statement(sqlite, sql) {
   const params = []
+  // Batch needs to know whether a statement produces rows (SELECT) or a write
+  // result (INSERT/UPDATE/DELETE without RETURNING), exactly as D1 does.
+  const reads = /^\s*(select|with|pragma)\b/i.test(sql) || /\breturning\b/i.test(sql)
   const api = {
     bind(...values) {
       params.splice(0, params.length, ...values.map(normalize))
@@ -24,13 +27,14 @@ function statement(sqlite, sql) {
       return column ? row[column] : row
     },
     async all() {
-      return { results: sqlite.prepare(sql).all(...params) }
+      return { results: sqlite.prepare(sql).all(...params), meta: { changes: 0 } }
     },
     async run() {
       const info = sqlite.prepare(sql).run(...params)
       return { success: true, meta: { changes: Number(info.changes) } }
     },
   }
+  api.reads = reads
   return api
 }
 
@@ -41,9 +45,10 @@ export function d1FromSqlite(file = ':memory:') {
     sqlite,
     prepare: (sql) => statement(sqlite, sql),
     async batch(statements) {
-      // D1 returns one `{ results }` per statement, and routes read that shape.
+      // D1 returns one result per statement: rows for reads, `meta.changes` for
+      // writes. Routes read both shapes, so the shim keeps the distinction.
       const results = []
-      for (const entry of statements) results.push(await entry.all())
+      for (const entry of statements) results.push(entry.reads ? await entry.all() : await entry.run())
       return results
     },
     async exec(sql) {

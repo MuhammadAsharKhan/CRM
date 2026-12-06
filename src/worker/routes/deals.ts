@@ -12,6 +12,7 @@ import { DEAL_STAGES } from '../../shared/types'
 import { readPaging } from '../../shared/pagination'
 import { parseDeal } from '../../shared/schemas'
 import { defaultPipelineId, resolvePipelineStage, stagesFor } from '../pipelines'
+import { CLOSED_STAGES, stopEnrollments } from '../sequences'
 
 export const deals = new Hono<AppContext>()
 
@@ -147,7 +148,8 @@ deals.get('/', async (c) => {
   const view = params.get('view')
   // assignee=mine|unassigned|<userId>, applied the same way to board, column and list.
   const filter = assigneeFilter(params.get('assignee') ?? null, c.get('identity').userId, 'd.assignee_id')
-  const filterSql = filter ? ` AND ${filter.sql}` : ''
+  // `rotting=1` narrows the board and the list to deals the daily job flagged.
+  const filterSql = `${filter ? ` AND ${filter.sql}` : ''}${params.get('rotting') === '1' ? ' AND d.rot_flagged_at IS NOT NULL' : ''}`
   const filterBinds: unknown[] = filter?.bind ? [filter.bind] : []
 
   if (stage) {
@@ -293,8 +295,8 @@ deals.post('/', async (c) => {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO deals (id, workspace_id, pipeline_id, title, company_id, contact_id, assignee_id, value, stage, position, close_date, custom_data, created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO deals (id, workspace_id, pipeline_id, title, company_id, contact_id, assignee_id, value, stage, position, close_date, next_step, next_step_at, custom_data, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           dealId,
@@ -308,6 +310,8 @@ deals.post('/', async (c) => {
           stage,
           (top?.p ?? 1) - 1,
           input.closeDate ?? null,
+          input.nextStep ?? null,
+          input.nextStepAt ?? null,
           JSON.stringify(custom.value),
           userId,
           userId,
@@ -422,9 +426,9 @@ deals.patch('/:id', async (c) => {
   // The version guard lives in the WHERE clause too: the check above can lose a race
   // with a concurrent writer, this one cannot.
   const updateSql = isMove
-    ? `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, assignee_id = ?, value = ?, stage = ?, pipeline_id = ?, custom_data = ?, position = ${MOVE_POSITION_SQL}, close_date = ?, updated_by = ?, updated_at = ?, version = version + 1
+    ? `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, assignee_id = ?, value = ?, stage = ?, pipeline_id = ?, custom_data = ?, position = ${MOVE_POSITION_SQL}, next_step = ?, next_step_at = ?, rot_flagged_at = NULL, close_date = ?, updated_by = ?, updated_at = ?, version = version + 1
        WHERE workspace_id = ? AND id = ? AND version = ?`
-    : `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, assignee_id = ?, value = ?, stage = ?, pipeline_id = ?, custom_data = ?, position = ?, close_date = ?, updated_by = ?, updated_at = ?, version = version + 1
+    : `UPDATE deals SET title = ?, company_id = ?, contact_id = ?, assignee_id = ?, value = ?, stage = ?, pipeline_id = ?, custom_data = ?, position = ?, next_step = ?, next_step_at = ?, rot_flagged_at = NULL, close_date = ?, updated_by = ?, updated_at = ?, version = version + 1
        WHERE workspace_id = ? AND id = ? AND version = ?`
   const statements = [
     db
@@ -439,6 +443,8 @@ deals.patch('/:id', async (c) => {
         pipelineId,
         customJson,
         ...(isMove ? [workspaceId, afterId, workspaceId, beforeId] : [position]),
+        input.nextStep === undefined ? (existing.next_step as string | null) : input.nextStep,
+        input.nextStepAt === undefined ? (existing.next_step_at as number | null) : input.nextStepAt,
         input.closeDate === undefined ? (existing.close_date as string | null) : input.closeDate || null,
         userId,
         t,
@@ -477,6 +483,10 @@ deals.patch('/:id', async (c) => {
       },
       409,
     )
+  }
+  // Closing a deal ends every cadence attached to it.
+  if (CLOSED_STAGES.includes(stage) && !CLOSED_STAGES.includes(existing.stage as string)) {
+    await stopEnrollments(db, workspaceId, { dealId }, 'The deal closed')
   }
   if (isMove) await rebalanceIfTight(db, workspaceId, pipelineId, stage)
   const row = await db.prepare(`SELECT ${DEAL_FIELDS} ${DEAL_JOINS} WHERE d.workspace_id = ? AND d.id = ?`).bind(workspaceId, dealId).first()

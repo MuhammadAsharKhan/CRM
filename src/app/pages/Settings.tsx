@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { CustomFieldsSettings, LeadFormsSettings, PipelinesSettings } from '../components/SettingsSections'
+import { CustomFieldsSettings, EmailTemplatesSettings, LeadFormsSettings, PipelinesSettings, SequencesSettings } from '../components/SettingsSections'
 import { Avatar, Badge, Button, ConfirmDialog, ErrorState, Field, Input, PageHeader, Skeleton, useToast } from '../components/ui'
 import { api, useApiMutation, useMe } from '../lib/api'
 
@@ -108,6 +108,8 @@ export function Settings() {
 
       <CustomFieldsSettings />
       <PipelinesSettings />
+      <EmailTemplatesSettings />
+      <SequencesSettings />
       <LeadFormsSettings />
 
       <section className="mt-10">

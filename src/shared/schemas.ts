@@ -198,6 +198,8 @@ export type DealPayload = {
   /** A stage key of the deal's pipeline; the route checks it exists there. */
   stage?: string
   closeDate?: string | null
+  nextStep?: string | null
+  nextStepAt?: number | null
   pipelineId?: string
   customData?: Record<string, unknown>
   afterId?: string | null
@@ -242,6 +244,21 @@ export function parseDeal(body: unknown, mode: 'create' | 'update'): Parsed<Deal
     else if (typeof raw.closeDate !== 'string' || !ISO_DATE.test(raw.closeDate)) fields.closeDate = 'Must be YYYY-MM-DD.'
     else value.closeDate = raw.closeDate
   } else if (mode === 'create') value.closeDate = null
+
+  if (raw.nextStep !== undefined) {
+    if (raw.nextStep === null || raw.nextStep === '') value.nextStep = null
+    else if (typeof raw.nextStep !== 'string' || raw.nextStep.trim().length > 200) fields.nextStep = 'Must be 200 characters or fewer.'
+    else value.nextStep = raw.nextStep.trim()
+  }
+
+  if (raw.nextStepAt !== undefined) {
+    if (raw.nextStepAt === null || raw.nextStepAt === '') value.nextStepAt = null
+    else {
+      const at = Number(raw.nextStepAt)
+      if (!Number.isFinite(at) || at < 0) fields.nextStepAt = 'Must be a timestamp.'
+      else value.nextStepAt = Math.round(at)
+    }
+  }
 
   if (raw.pipelineId !== undefined && raw.pipelineId !== null && raw.pipelineId !== '') {
     if (typeof raw.pipelineId !== 'string' || raw.pipelineId.length > 64) fields.pipelineId = 'Invalid pipeline.'
@@ -319,6 +336,8 @@ export type ActivityPayload = {
   body: string
   contactId: string | null
   dealId: string | null
+  /** 'in' = the contact replied; that stops their cadences. */
+  direction: 'in' | 'out' | null
 }
 
 export function parseActivity(body: unknown): Parsed<ActivityPayload> {
@@ -332,6 +351,9 @@ export function parseActivity(body: unknown): Parsed<ActivityPayload> {
   for (const key of ['contactId', 'dealId'] as const) {
     if (raw[key] !== undefined && raw[key] !== null && raw[key] !== '' && typeof raw[key] !== 'string') fields[key] = 'Invalid id.'
   }
+  if (raw.direction !== undefined && raw.direction !== null && raw.direction !== 'in' && raw.direction !== 'out') {
+    fields.direction = 'Must be in or out.'
+  }
   if (Object.keys(fields).length) return { ok: false, fields }
   return {
     ok: true,
@@ -340,8 +362,127 @@ export function parseActivity(body: unknown): Parsed<ActivityPayload> {
       body: text as string,
       contactId: (raw.contactId as string) || null,
       dealId: (raw.dealId as string) || null,
+      direction: raw.direction === 'in' || raw.direction === 'out' ? raw.direction : null,
     },
   }
+}
+
+// Automation ------------------------------------------------------------------
+
+export type EmailTemplatePayload = { name: string; subject: string; body: string }
+
+/** Templates are plain text with `{{merge_tags}}`; the body keeps its newlines. */
+export function parseEmailTemplate(body: unknown, mode: 'create' | 'update'): Parsed<Partial<EmailTemplatePayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<EmailTemplatePayload> = {}
+
+  const name = str(raw.name, fields, 'name', { max: 80, required: mode === 'create' })
+  if (name) value.name = name
+  else if (mode === 'create') fields.name ??= 'Required.'
+
+  const subject = str(raw.subject, fields, 'subject', { max: 200, required: mode === 'create' })
+  if (subject) value.subject = subject
+  else if (mode === 'create') fields.subject ??= 'Required.'
+
+  if (raw.body !== undefined) {
+    if (typeof raw.body !== 'string') fields.body = 'Must be text.'
+    else if (raw.body.trim().length > 8000) fields.body = 'Must be 8000 characters or fewer.'
+    else if (mode === 'create' && !raw.body.trim()) fields.body = 'Required.'
+    else value.body = raw.body
+  } else if (mode === 'create') {
+    fields.body = 'Required.'
+  }
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
+}
+
+export type SequenceStepPayload = { delayDays: number; templateId: string | null; createTask: boolean }
+export type SequencePayload = { name: string; active: boolean; steps: SequenceStepPayload[] }
+
+export const MAX_SEQUENCE_STEPS = 10
+
+/** A cadence: a name and 1–10 ordered steps, each a delay plus a template or task. */
+export function parseSequence(body: unknown, mode: 'create' | 'update'): Parsed<Partial<SequencePayload>> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const value: Partial<SequencePayload> = {}
+
+  const name = str(raw.name, fields, 'name', { max: 80, required: mode === 'create' })
+  if (name) value.name = name
+  else if (mode === 'create') fields.name ??= 'Required.'
+
+  if (raw.active !== undefined) {
+    if (typeof raw.active !== 'boolean') fields.active = 'Must be true or false.'
+    else value.active = raw.active
+  } else if (mode === 'create') value.active = true
+
+  if (raw.steps !== undefined) {
+    if (!Array.isArray(raw.steps) || raw.steps.length === 0) fields.steps = 'Add at least one step.'
+    else if (raw.steps.length > MAX_SEQUENCE_STEPS) fields.steps = `At most ${MAX_SEQUENCE_STEPS} steps.`
+    else {
+      const steps: SequenceStepPayload[] = []
+      for (const entry of raw.steps) {
+        const step = asRecord(entry)
+        const delay = Number(step.delayDays ?? 0)
+        if (!Number.isInteger(delay) || delay < 0 || delay > 365) {
+          fields.steps = 'Each delay must be 0–365 days.'
+          break
+        }
+        if (step.templateId !== undefined && step.templateId !== null && step.templateId !== '' && typeof step.templateId !== 'string') {
+          fields.steps = 'Invalid template.'
+          break
+        }
+        const createTask = step.createTask === true
+        const templateId = typeof step.templateId === 'string' && step.templateId ? step.templateId : null
+        if (!createTask && !templateId) {
+          fields.steps = 'Each step needs a template or a task.'
+          break
+        }
+        steps.push({ delayDays: delay, templateId, createTask })
+      }
+      if (!fields.steps) value.steps = steps
+    }
+  } else if (mode === 'create') {
+    fields.steps = 'Add at least one step.'
+  }
+
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value }
+}
+
+export type EnrollPayload = { contactIds: string[]; dealId: string | null }
+
+/** Enrolling takes 1–200 contacts and an optional deal to attach to each one. */
+export function parseEnroll(body: unknown): Parsed<EnrollPayload> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const contactIds: string[] = []
+  if (!Array.isArray(raw.contactIds) || raw.contactIds.length === 0) fields.contactIds = 'Choose at least one contact.'
+  else if (raw.contactIds.length > 200) fields.contactIds = 'Enroll at most 200 contacts at once.'
+  else {
+    for (const entry of raw.contactIds) {
+      if (typeof entry !== 'string' || !entry || entry.length > 64) {
+        fields.contactIds = 'Invalid contact.'
+        break
+      }
+      if (!contactIds.includes(entry)) contactIds.push(entry)
+    }
+  }
+  let dealId: string | null = null
+  if (raw.dealId !== undefined && raw.dealId !== null && raw.dealId !== '') {
+    if (typeof raw.dealId !== 'string' || raw.dealId.length > 64) fields.dealId = 'Invalid deal.'
+    else dealId = raw.dealId
+  }
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value: { contactIds, dealId } }
+}
+
+/** The workspace's rotting threshold, in days. */
+export function parseAutomationSettings(body: unknown): Parsed<{ rotDays: number }> {
+  const raw = asRecord(body)
+  const fields: FieldErrors = {}
+  const rotDays = Number(raw.rotDays)
+  if (!Number.isInteger(rotDays) || rotDays < 1 || rotDays > 365) fields.rotDays = 'Must be 1–365 days.'
+  return Object.keys(fields).length ? { ok: false, fields } : { ok: true, value: { rotDays } }
 }
 
 export function parseWorkspaceName(body: unknown): Parsed<{ name: string; timezone?: string }> {

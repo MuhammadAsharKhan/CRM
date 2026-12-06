@@ -7,6 +7,7 @@ import { useMe } from '../lib/api'
 import { signOutOfApp } from '../lib/auth'
 import { cx } from '../lib/cx'
 import { useHref } from '../lib/nav'
+import { NotificationsBell } from './Automation'
 import { CommandPalette } from './CommandPalette'
 import { Avatar, Button, Menu } from './ui'
 
@@ -58,7 +59,8 @@ export function Shell() {
 
   const sidebar = (
     <div className="flex h-full flex-col px-3 py-3">
-      <Link to={href('/overview')} className="flex h-10 items-center gap-2.5 rounded-control px-2 transition-colors hover:bg-raised/50">
+      <div className="flex items-center gap-1">
+      <Link to={href('/overview')} className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-control px-2 transition-colors hover:bg-raised/50">
         <span className="grid size-7 place-items-center rounded-[9px] bg-fg text-white">
           <svg viewBox="0 0 24 24" className="size-4" fill="currentColor" aria-hidden>
             <circle cx="9" cy="9" r="3.2" />
@@ -69,6 +71,8 @@ export function Shell() {
         </span>
         <span className="truncate text-[14px] font-semibold tracking-tight">{me?.workspace.name ?? 'Your Company'}</span>
       </Link>
+      {!demo && <NotificationsBell />}
+      </div>
 
       <button
         type="button"

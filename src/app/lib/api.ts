@@ -7,12 +7,16 @@ import type {
   CustomField,
   CustomFieldEntity,
   Deal,
+  EmailTemplate,
   LeadForm,
   LeadFormSubmission,
   Me,
+  Notification,
   Overview,
   Pipeline,
   Role,
+  Sequence,
+  SequenceEnrollment,
   StoredFile,
   Task,
 } from '../../shared/types'
@@ -158,18 +162,20 @@ export const useCompany = (id: string | undefined) =>
   })
 
 export type DealBoard = { items: Deal[]; hasMore: Record<string, boolean>; perStage: number; pipelineId: string; stages: Pipeline['stages'] }
-export const useDealsBoard = (perStage = 60, enabled = true, pipelineId?: string) =>
+const dealScope = (pipelineId?: string, rotting?: boolean) =>
+  `${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}${rotting ? '&rotting=1' : ''}`
+
+export const useDealsBoard = (perStage = 60, enabled = true, pipelineId?: string, rotting?: boolean) =>
   useQuery({
-    queryKey: ['deals-board', perStage, pipelineId ?? 'default'],
-    queryFn: () => api<DealBoard>(`/deals?perStage=${perStage}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
+    queryKey: ['deals-board', perStage, pipelineId ?? 'default', Boolean(rotting)],
+    queryFn: () => api<DealBoard>(`/deals?perStage=${perStage}${dealScope(pipelineId, rotting)}`),
     enabled,
   })
 
-export const useDealsList = (page: number, pageSize = 50, pipelineId?: string) =>
+export const useDealsList = (page: number, pageSize = 50, pipelineId?: string, rotting?: boolean) =>
   useQuery({
-    queryKey: ['deals-list', page, pageSize, pipelineId ?? 'default'],
-    queryFn: () =>
-      api<Page<Deal>>(`/deals?view=list&page=${page}&pageSize=${pageSize}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
+    queryKey: ['deals-list', page, pageSize, pipelineId ?? 'default', Boolean(rotting)],
+    queryFn: () => api<Page<Deal>>(`/deals?view=list&page=${page}&pageSize=${pageSize}${dealScope(pipelineId, rotting)}`),
     placeholderData: (previous) => previous,
   })
 
@@ -206,6 +212,30 @@ export const useLeadFormSubmissions = (formId: string | null) =>
     queryKey: ['lead-form-submissions', formId],
     queryFn: () => api<{ items: LeadFormSubmission[] }>(`/lead-forms/${formId}/submissions`),
     enabled: Boolean(formId),
+  })
+
+// Automation ------------------------------------------------------------------
+
+export const useEmailTemplates = () =>
+  useQuery({ queryKey: ['email-templates'], queryFn: () => api<{ items: EmailTemplate[] }>('/email-templates'), staleTime: 60_000 })
+
+export const useSequences = () =>
+  useQuery({ queryKey: ['sequences'], queryFn: () => api<{ items: Sequence[] }>('/sequences'), staleTime: 30_000 })
+
+export const useEnrollments = (target: { contactId?: string; dealId?: string }) =>
+  useQuery({
+    queryKey: ['enrollments', target.contactId ?? '', target.dealId ?? ''],
+    queryFn: () => api<{ items: SequenceEnrollment[] }>(`/sequences/enrollments?${qs(target)}`),
+    enabled: Boolean(target.contactId || target.dealId),
+  })
+
+/** Polled by the shell: a mention shows up within one 30-second cycle. */
+export const useNotifications = () =>
+  useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => api<{ items: Notification[]; unread: number }>('/notifications'),
+    refetchInterval: 30_000,
+    staleTime: 10_000,
   })
 
 // Duplicates ------------------------------------------------------------------

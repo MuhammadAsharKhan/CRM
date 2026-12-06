@@ -8,6 +8,9 @@ import { ACTIVITY_SELECT, id, mapActivity, now } from '../db'
 import type { AppContext } from '../env'
 import { readPaging } from '../../shared/pagination'
 import { parseActivity } from '../../shared/schemas'
+import { memberName } from '../email'
+import { notifyMentions } from '../notification'
+import { stopEnrollments } from '../sequences'
 
 export const activities = new Hono<AppContext>()
 
@@ -63,7 +66,7 @@ activities.post('/', async (c) => {
   if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
   const parsed = parseActivity(json.body)
   if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
-  const { kind, body, contactId, dealId } = parsed.value
+  const { kind, body, contactId, dealId, direction } = parsed.value
 
   const result = await idempotent(c, 'activities.create', async () => {
     const t = now()
@@ -89,15 +92,29 @@ activities.post('/', async (c) => {
     const statements = [
       db
         .prepare(
-          `INSERT INTO activities (id, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO activities (id, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, direction, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(activityId, workspaceId, kind, body, contactId, dealId, companyId, userId, t),
+        .bind(activityId, workspaceId, kind, body, contactId, dealId, companyId, userId, direction, t),
     ]
     if (contactId) statements.push(db.prepare(`UPDATE contacts SET last_activity_at = ? WHERE workspace_id = ? AND id = ?`).bind(t, workspaceId, contactId))
+    // Any activity on a deal is attention: it is no longer rotting.
+    if (dealId) statements.push(db.prepare(`UPDATE deals SET rot_flagged_at = NULL WHERE workspace_id = ? AND id = ?`).bind(workspaceId, dealId))
     await db.batch(statements)
+
+    // An inbound email is a reply: every live cadence for that contact stops.
+    if (direction === 'in' && contactId) await stopEnrollments(db, workspaceId, { contactId }, 'The contact replied')
+
+    const mentioned = await notifyMentions(db, {
+      workspaceId,
+      actorId: userId,
+      actorName: (await memberName(db, workspaceId, userId)) || 'A teammate',
+      body,
+      link: contactId ? `/contacts/${contactId}` : dealId ? `/deals?deal=${dealId}` : null,
+    })
+
     const row = await db.prepare(`${ACTIVITY_SELECT} WHERE a.workspace_id = ? AND a.id = ?`).bind(workspaceId, activityId).first()
-    return { status: 201, body: { activity: mapActivity(row as Record<string, unknown>) } }
+    return { status: 201, body: { activity: mapActivity(row as Record<string, unknown>), mentioned } }
   })
   if (result.replayed) c.header('Idempotency-Replayed', 'true')
   return privateJson(c, result.body, result.status)

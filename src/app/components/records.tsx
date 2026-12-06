@@ -7,6 +7,7 @@ import { cx } from '../lib/cx'
 import { fileSize, relativeTime } from '../lib/format'
 import { activityIcon } from '../lib/activity'
 import { useHref } from '../lib/nav'
+import { ActivityBody } from './Automation'
 import { useMemberNames } from './assignee'
 import { Button, EmptyState, Textarea, useToast } from './ui'
 import type { Activity, StoredFile } from '../../shared/types'
@@ -93,7 +94,9 @@ export function ActivityFeed({ items, showContact }: { items: Activity[]; showCo
               )}
               <span className="ml-auto shrink-0 text-[12px] tabular-nums text-faint">{relativeTime(a.createdAt)}</span>
             </div>
-            <p className="mt-0.5 whitespace-pre-wrap text-[13.5px] leading-relaxed text-fg/90">{a.body}</p>
+            <p className="mt-0.5 whitespace-pre-wrap text-[13.5px] leading-relaxed text-fg/90">
+              <ActivityBody text={a.body} />
+            </p>
           </div>
           {['note', 'call', 'email', 'meeting'].includes(a.kind) && (
             <button

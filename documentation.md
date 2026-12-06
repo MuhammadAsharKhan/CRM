@@ -21,7 +21,11 @@ A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as
 | **Web-to-lead forms** | A public form per lead (name, slug, fields, redirect, honeypot), embedded on any site with an iframe snippet. `GET /f/:slug` renders it (framing allowed); `POST /api/public/forms/:slug` is unauthenticated, IP rate-limited and honeypot-guarded, and creates a contact plus an optional deal while logging a submission. Submissions are listed in Settings. |
 | **CSV import / export** | Import contacts, companies or deals from a CSV up to 2 MB: preview the first ten mapped rows, fix the column mapping, then commit in 50-row batches with a created/skipped/error report. Export any entity to a UTF-8 CSV of the workspace's rows. |
 | **Duplicates + merge** | A scan clusters contacts by exact email, normalised phone and name similarity ≥ 0.85 (bounded Levenshtein over 500 rows), and companies by domain and name. A side-by-side dialog merges secondaries into the primary: children (deals, activities, tasks, files, contacts) move over, blank fields are filled, and the secondaries are deleted. |
-| **Settings** | Rename workspace, manage custom fields, pipelines and lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
+| **Email templates** | Templates with `{{first_name}}`, `{{last_name}}`, `{{company}}`, `{{deal_title}}`, `{{deal_value}}`, `{{owner_name}}` and `{{my_name}}` merge tags, rendered server-side and HTML-escaped. Preview against a contact/deal, then send through Brevo or Resend when a key is configured — otherwise the browser opens a `mailto:` draft. A send never blocks the UI. |
+| **Cadences** | Ordered steps (delay in days, then send a template or create a task) that enroll contacts, optionally attached to a deal. A 15-minute cron executes due steps in batches and advances or completes them; a reply from the contact or a closed deal stops the enrollment automatically. Enroll from a contact or the deal drawer. |
+| **Deal health** | Each deal carries a next step and its due time. A daily cron flags deals whose next step is due and that have no activity for the workspace's `rot_days` (default 14), notifies the assignee, and clears the flag on the next activity. The board card shows a red dot, the list a "Rotting" filter. |
+| **Notifications** | An activity mentioning `@[Name](userId)` notifies each mentioned active member. The shell polls `/api/notifications` every 30 seconds, shows an unread badge and a dropdown, and marks items read. The cron jobs use the same inbox for rotting deals. |
+| **Settings** | Rename workspace, manage custom fields, pipelines, email templates, cadences and rotting threshold, lead forms, connection status for database/storage, restore sample data, or delete all workspace data. |
 | **Accounts** | Firebase sign-in with Google or email/password, an invitation flow (`/invite/:token`), and a three-step onboarding that names the workspace, picks its timezone, chooses sample data and invites teammates. |
 | **Marketing + demo** | A public landing page at `/`, and `/demo` — a seeded, read-only workspace anyone can browse before signing up. |
 
@@ -211,7 +215,19 @@ Indexes: `(workspace_id, stage, position)`, `(workspace_id, pipeline_id, stage)`
 | `lead_forms` | `id`, `workspace_id`, `name`, `slug` (unique), `fields` (JSON), `redirect_url`, `honeypot`, `active`, `create_deal`, `owner_id`, `created_at` |
 | `lead_form_submissions` | `id`, `workspace_id`, `lead_form_id`, `contact_id`, `payload` (JSON), `created_at` |
 
-`contacts`, `companies` and `deals` carry `custom_data TEXT NOT NULL DEFAULT '{}'`. Migration `0010_depth_features.sql` creates all of this and backfills a default pipeline (with the six shipped stages) and `deals.pipeline_id` for existing workspaces; `SCHEMA_VERSION` is 10.
+`contacts`, `companies` and `deals` carry `custom_data TEXT NOT NULL DEFAULT '{}'`. Migration `0010_depth_features.sql` creates all of this and backfills a default pipeline (with the six shipped stages) and `deals.pipeline_id` for existing workspaces.
+
+### Automation tables and columns
+
+| Table | Purpose |
+| --- | --- |
+| `email_templates` | `id`, `workspace_id`, `name`, `subject`, `body`, `created_by`, timestamps. Body is plain text with merge tags |
+| `sequences` | `id`, `workspace_id`, `name`, `active`, timestamps |
+| `sequence_steps` | `id`, `sequence_id`, `workspace_id`, `position`, `delay_days`, `template_id`, `create_task`. Unique on `(sequence_id, position)` |
+| `sequence_enrollments` | `id`, `workspace_id`, `sequence_id`, `contact_id`, `deal_id`, `current_step`, `next_run_at`, `status` (`active`/`paused`/`completed`/`stopped`), `stopped_reason`. Indexed on `(status, next_run_at)` for the cron walk, with a partial unique index that makes re-enrolling a live contact a no-op |
+| `notifications` | `id`, `workspace_id`, `user_id`, `type` (`mention`/`rotting`/`sequence`), `title`, `body`, `link`, `read_at`, `created_at` |
+
+`deals` gained `next_step`, `next_step_at` and `rot_flagged_at`; `activities` gained `direction` (`in`/`out`); `workspaces` gained `rot_days` (default 14). Migration `0011_automation.sql` adds all of it, so `SCHEMA_VERSION` is 11.
 
 ### `activities`
 `id` PK, `workspace_id`, `kind` (`note | call | email | meeting | stage | file | created`), `body`, `contact_id`, `deal_id`, `company_id`, `actor_id`, `created_at`.
@@ -283,6 +299,18 @@ Identity comes from one provider (`src/worker/identity.ts`); the workspace comes
 | `GET` `POST` | `/api/lead-forms` | The workspace's forms (`{ items }`) and their public URLs; create `{ name, slug?, fields?, redirectUrl?, honeypot?, createDeal? }` |
 | `PATCH` `DELETE` | `/api/lead-forms/:id` | Edit (including `active`) or delete a form |
 | `GET` | `/api/lead-forms/:id/submissions` | `{ items: LeadFormSubmission[] }` — the payload, contact and time of each submission |
+| `GET` `POST` | `/api/email-templates` | `{ items: EmailTemplate[] }`; create `{ name, subject, body }` (owner/admin) |
+| `PATCH` `DELETE` | `/api/email-templates/:id` | Edit or delete a template (owner/admin) |
+| `POST` | `/api/email-templates/:id/preview` | `{ contactId, dealId? }` → `{ subject, text, html }` rendered for that record; the HTML body is escaped |
+| `POST` | `/api/email-templates/:id/send` | `{ contactId, dealId? }` → `{ sent, reason?, subject, text, mailto }`. Sends through Brevo/Resend when a key is set, records an outbound `email` activity, and otherwise returns a `mailto:` draft |
+| `GET` `POST` | `/api/sequences` | Cadences with their steps and live enrollment count; create `{ name, active?, steps: [{ delayDays, templateId, createTask }] }` (owner/admin, ≤ 10 steps) |
+| `PATCH` `DELETE` | `/api/sequences/:id` | Rename, pause/resume, replace steps, or delete (owner/admin) |
+| `POST` | `/api/sequences/:id/enroll` | `{ contactIds[], dealId? }` → creates enrollments scheduled at `now + step 0 delay`; an already-active pair is skipped rather than duplicated |
+| `GET` | `/api/sequences/enrollments?contactId=&dealId=` | `{ items: SequenceEnrollment[] }` with the cadence name and current step |
+| `POST` | `/api/sequences/enrollments/:id/stop` | Stops one enrollment by hand |
+| `GET` | `/api/notifications` | `{ items: Notification[], unread }` — the latest 20 for the caller, with an unread count; polled every 30 s |
+| `POST` | `/api/notifications/:id/read` · `/api/notifications/read-all` | Marks one notification, or all of them, read |
+| `PATCH` | `/api/workspace/automation` | `{ rotDays }` — the workspace's rotting threshold (owner/admin) |
 | `GET` | `/api/duplicates?entity=contacts\|companies` | `{ entity, scanned, clusters }`; clusters carry `reason` (`email`/`phone`/`domain`/`name`), the shared `key` and `records` (≤ 500 rows scanned) |
 | `POST` | `/api/merge` | `{ entity, primaryId, mergeIds: string[] }` (≤ 20). Moves children, fills blanks, deletes the secondaries and returns `{ merged, primaryId, record }`. Owner/admin or the record owner; a foreign id is `404` |
 | `POST` | `/api/import/contacts\|companies\|deals` | multipart `file` (CSV ≤ 2 MB, ≤ 5,000 rows). Without `commit` it returns `{ columns, mapping, targets, rows (10), total }`; with `commit=1` and a `mapping` JSON it imports in batches of 50 and returns `{ created, skipped, errors: [{ row, message }] }` |
@@ -339,6 +367,7 @@ Rules enforced in code:
 - **Files addressed by row id.** R2 keys are `<workspace_id>/<uuid>` (avatars `<workspace_id>/avatars/<contactId>/<uuid>`), and a download first looks up the D1 row inside the caller's workspace — a key is never accepted from the client. Responses set `X-Content-Type-Options: nosniff` and a sanitised `Content-Disposition` filename.
 - **Input hygiene.** `src/shared/schemas.ts` validates every write (types, lengths, enums, dates) and is shared with the forms; over-long input is rejected, never silently cut; search terms strip `%` and `_`; all SQL is parameterised; only whitelisted fields are readable, so `owner_sub`, ids, timestamps and `version` cannot be mass-assigned.
 - **Security headers.** Every response (HTML, JS, JSON, downloads) carries CSP (`default-src 'self'`, `script-src 'self'` in production, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, COOP/CORP `same-origin`, and HSTS over HTTPS. No CORS headers are emitted and the app sets no cookies.
+- **Automation.** Templates, cadences and notifications are scoped like every other table: the cron jobs select `workspace_id` from the row they act on and write with it, and the per-record endpoints resolve the record inside the caller's workspace first. Template/sequence edits require `manage_settings`; previewing and sending need only membership. Brevo/Resend keys are Worker secrets read from `env`, never sent to the browser or logged. Mention parsing only notifies users who are active members of the same workspace.
 - **Rate limiting.** D1 fixed-window counters (`rate_limits`): mutate 300/min, search 120/min, `/api/overview` 60/min, uploads 30/min. Over the limit → `429 rate_limited` with `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`.
 - **Uploads.** The stored MIME is sniffed from the bytes (PNG/JPEG/GIF/WebP/PDF/ZIP/text/CSV); a declared image whose bytes are not an image is refused; only raster images render `inline`, everything else is `attachment`; keys are server-generated `<owner>/<uuid>`. Malware is not scanned — decision and residual risk in `docs/decisions.md` (D-009) and `docs/threat-model.md`.
 - **Error handling.** `app.onError` logs and returns `{ error: 'internal_error', message: 'Something went wrong.' }`; no stack traces or SQL reach the client.
@@ -376,7 +405,8 @@ Rules enforced in code:
 - `r2_buckets`: binding `FILES`, bucket `crm-files`
 - `kv_namespaces`: `FIREBASE_PUBLIC_JWK_CACHE_KV` — caches Google's signing keys between requests
 - `vars.FIREBASE_PROJECT_ID`: the Firebase project ID tokens must belong to (placeholder committed)
-- `triggers.crons`: `0 3 * * *` — nightly demo reset (`resetDemoWorkspace`)
+- `triggers.crons`: `*/15 * * * *` (cadence steps), `0 7 * * *` (rotting deals) and `0 3 * * *` (nightly demo reset)
+- `vars`: `BREVO_API_KEY` / `RESEND_API_KEY` are optional Worker secrets, never client config. Without one, email actions fall back to a `mailto:` draft
 - `observability`: enabled
 
 ### Browser config (`.env`, see `.env.example`)
@@ -411,7 +441,7 @@ Deploy order: back up the database, migrate, deploy, smoke test. Deploying befor
 ## 12. Testing
 
 ```sh
-npm test          # 160 tests: starts the Worker dev server on :5299, runs node:test
+npm test          # 171 tests: starts the Worker dev server on :5299, runs node:test
 npm run test:unit # migrations only, no server
 ```
 
@@ -445,6 +475,7 @@ npm run test:unit # migrations only, no server
 | `tests/forms.test.mjs` | form creation with a slug and default fields, the embeddable `/f/:slug` page; a public submission creates a contact, a deal and a submission row; honeypot writes nothing; missing fields 400; 10/min per IP → 429; inactive form 404; cross-workspace isolation; unique slug |
 | `tests/import-export.test.mjs` | preview reads the header, guesses the mapping and shows ten rows without writing; a 100-row commit; invalid rows skipped with row numbers; empty/headerless CSV rejected; export contains only the caller's rows; viewer refused |
 | `tests/merge.test.mjs` | email and name clusters, a non-duplicate stays out; merge moves deals/activities/tasks/files, fills blanks, keeps primary values, deletes secondaries and clears the cluster; company merge moves contacts; invalid and cross-workspace merges refused; members may only merge records they created |
+| `tests/automation.test.mjs` | template rendering and HTML escaping, `mailto` fallback without a key, settings-only template/sequence CRUD; a cadence runs a task step and an email step, advances, completes, and a re-run of the same cron is a no-op; a reply or a closed deal stops the enrollment; the rotting job flags + notifies once, the filter and reset work; an `@mention` produces a notification visible in the next poll and can be marked read; cross-workspace isolation; an unknown cron string does nothing |
 | `tests/assignees.test.mjs` | assignee on create/patch, `invalid_assignee`, `assignee=mine\|unassigned\|<id>` on contacts/deals/tasks, bulk assign (and the 200 cap), `cross_workspace_link`, member edits limited to own/assigned, `/members` (active only, emails hidden from members) |
 
 Each file creates its own records with a unique marker and deletes them in `after()`. `tests/support.mjs` holds the request helpers; the suite never touches the network outside `CRM_URL`.

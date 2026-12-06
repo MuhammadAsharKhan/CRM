@@ -17,6 +17,11 @@ export interface Env {
   INSTANCE_ID?: string
   /** Optional JSON POST endpoint that receives error reports. */
   ERROR_REPORT_WEBHOOK?: string
+  /** Transactional email. Without either key, mail is drafted and never sent. */
+  BREVO_API_KEY?: string
+  RESEND_API_KEY?: string
+  /** Verified sender address; providers reject a bare address mismatch. */
+  EMAIL_FROM?: string
 }
 
 export type Variables = {

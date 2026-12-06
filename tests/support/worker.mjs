@@ -127,7 +127,16 @@ export async function createHarness() {
 
   const me = async () => (await request('/me')).body
 
-  return { app, worker, db, bucket, env, request, upload, sql, one, setRole, me, actAs, caller: () => caller }
+  /** Fires one Cron Trigger exactly as the platform would. */
+  async function cron(pattern) {
+    await app.scheduled(
+      { cron: pattern, type: 'scheduled', scheduledTime: Date.now(), noRetry() {} },
+      env,
+      executionCtx,
+    )
+  }
+
+  return { app, worker, db, bucket, env, request, upload, cron, sql, one, setRole, me, actAs, caller: () => caller }
 }
 
 /** A real 1×1 PNG, so magic-byte sniffing sees an image. */

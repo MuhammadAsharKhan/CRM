@@ -12,6 +12,8 @@ export interface WorkspaceRef {
   seededAt: number | null
   /** IANA zone the workspace's calendar uses for month boundaries. */
   timezone: string
+  /** Days without activity before a deal is flagged as rotting. */
+  rotDays: number
   /** Null until the person finished onboarding; drives the /onboarding redirect. */
   onboardedAt: number | null
   /** True for the public demo workspace, which refuses every write. */
@@ -83,9 +85,9 @@ export async function provisionWorkspace(db: D1Database, identity: Identity): Pr
   const t = now()
 
   const existing = await db
-    .prepare(`SELECT id, name, seeded_at, timezone, onboarded_at, demo_mode FROM workspaces WHERE id = ? OR legacy_owner = ?`)
+    .prepare(`SELECT id, name, seeded_at, timezone, rot_days, onboarded_at, demo_mode FROM workspaces WHERE id = ? OR legacy_owner = ?`)
     .bind(workspaceId, identity.userId)
-    .first<{ id: string; name: string; seeded_at: number | null; timezone: string; onboarded_at: number | null; demo_mode: number }>()
+    .first<{ id: string; name: string; seeded_at: number | null; timezone: string; rot_days: number; onboarded_at: number | null; demo_mode: number }>()
 
   if (existing) {
     // The workspace predates this request (upgrade or an earlier visit): make
@@ -103,6 +105,7 @@ export async function provisionWorkspace(db: D1Database, identity: Identity): Pr
       role: 'owner',
       seededAt: existing.seeded_at,
       timezone: existing.timezone,
+      rotDays: Number(existing.rot_days ?? 14),
       onboardedAt: existing.onboarded_at,
       demoMode: Number(existing.demo_mode) === 1,
     }
@@ -130,7 +133,7 @@ export async function provisionWorkspace(db: D1Database, identity: Identity): Pr
     await seedWorkspace(db, identity.userId, workspaceId)
     seededAt = now()
   }
-  return { id: workspaceId, name, role: 'owner', seededAt, timezone, onboardedAt: null, demoMode: false }
+  return { id: workspaceId, name, role: 'owner', seededAt, timezone, rotDays: 14, onboardedAt: null, demoMode: false }
 }
 
 /**
@@ -144,7 +147,7 @@ export async function resolveWorkspace(db: D1Database, identity: Identity): Prom
   if (await isDeactivated(db, identity.userId)) throw new AccessRevokedError()
   const row = await db
     .prepare(
-      `SELECT w.id, w.name, w.seeded_at, w.timezone, w.onboarded_at, w.demo_mode, m.role
+      `SELECT w.id, w.name, w.seeded_at, w.timezone, w.rot_days, w.onboarded_at, w.demo_mode, m.role
        FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
        WHERE m.user_id = ? AND m.status = 'active'
        ORDER BY m.updated_at DESC, m.created_at DESC, m.workspace_id DESC LIMIT 1`,
@@ -155,6 +158,7 @@ export async function resolveWorkspace(db: D1Database, identity: Identity): Prom
       name: string
       seeded_at: number | null
       timezone: string
+      rot_days: number
       onboarded_at: number | null
       demo_mode: number
       role: Role
@@ -166,6 +170,7 @@ export async function resolveWorkspace(db: D1Database, identity: Identity): Prom
       role: row.role,
       seededAt: row.seeded_at,
       timezone: row.timezone,
+      rotDays: Number(row.rot_days ?? 14),
       onboardedAt: row.onboarded_at,
       demoMode: Number(row.demo_mode) === 1,
     }

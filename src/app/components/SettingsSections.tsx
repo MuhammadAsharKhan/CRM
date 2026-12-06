@@ -1,9 +1,19 @@
 import { Code, Eye, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
-import type { CustomFieldEntity, CustomFieldType, LeadForm, PipelineStage } from '../../shared/types'
-import { api, useApiMutation, useCustomFields, useLeadFormSubmissions, useLeadForms, usePipelines } from '../lib/api'
-import { Badge, Button, Dialog, Field, Input, Select, Skeleton, useToast } from './ui'
+import type { CustomFieldEntity, CustomFieldType, EmailTemplate, LeadForm, PipelineStage, Sequence } from '../../shared/types'
+import {
+  api,
+  useApiMutation,
+  useCustomFields,
+  useEmailTemplates,
+  useLeadFormSubmissions,
+  useLeadForms,
+  useMe,
+  usePipelines,
+  useSequences,
+} from '../lib/api'
+import { Badge, Button, Dialog, Field, Input, Select, Skeleton, Textarea, useToast } from './ui'
 
 /**
  * The settings sections for the depth features: custom fields, pipelines and
@@ -419,6 +429,260 @@ export function LeadFormsSettings() {
         </pre>
         <p className="mt-2 text-[12.5px] text-muted">Paste this where the form should appear. It loads in an iframe, so your page styles stay untouched.</p>
       </Dialog>
+    </section>
+  )
+}
+
+/** Email templates: a list plus one dialog that creates or edits. */
+export function EmailTemplatesSettings() {
+  const toast = useToast()
+  const { data, isLoading } = useEmailTemplates()
+  const [editing, setEditing] = useState<EmailTemplate | 'new' | null>(null)
+  const [draft, setDraft] = useState({ name: '', subject: '', body: '' })
+
+  const save = useApiMutation(
+    () =>
+      editing === 'new'
+        ? api('/email-templates', { method: 'POST', json: draft })
+        : api(`/email-templates/${(editing as EmailTemplate).id}`, { method: 'PATCH', json: draft }),
+    ['email-templates'],
+    {
+      onSuccess: () => {
+        setEditing(null)
+        toast('Template saved')
+      },
+    },
+  )
+  const remove = useApiMutation((id: string) => api(`/email-templates/${id}`, { method: 'DELETE' }), ['email-templates'], {
+    onSuccess: () => toast('Template deleted'),
+  })
+
+  function open(template?: EmailTemplate) {
+    setDraft(template ? { name: template.name, subject: template.subject, body: template.body } : { name: '', subject: '', body: '' })
+    setEditing(template ?? 'new')
+  }
+
+  const templates = data?.items ?? []
+
+  return (
+    <section className="mt-10">
+      <h2 className="text-[14px] font-semibold">Email templates</h2>
+      <p className="mt-1 text-[12.5px] text-muted">
+        Merge tags: <code className="font-mono text-[12px]">{'{{first_name}} {{last_name}} {{company}} {{deal_title}} {{deal_value}} {{owner_name}} {{my_name}}'}</code>
+      </p>
+
+      <div className="mt-3 divide-y divide-line rounded-card border border-line">
+        {isLoading && <Skeleton className="m-3 h-10" />}
+        {templates.map((template) => (
+          <div key={template.id} className="flex items-center gap-2 px-4 py-2.5">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13.5px] font-medium">{template.name}</span>
+              <span className="block truncate text-[12px] text-muted">{template.subject}</span>
+            </span>
+            <Button size="sm" onClick={() => open(template)}>
+              Edit
+            </Button>
+            <Button size="icon-sm" variant="ghost" aria-label={`Delete ${template.name}`} onClick={() => remove.mutate(template.id)}>
+              <Trash2 />
+            </Button>
+          </div>
+        ))}
+        {!isLoading && templates.length === 0 && <p className="px-4 py-4 text-[12.5px] text-faint">No templates yet.</p>}
+      </div>
+
+      <Button className="mt-3" onClick={() => open()}>
+        <Plus />
+        New template
+      </Button>
+
+      <Dialog
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        title={editing === 'new' ? 'New template' : 'Edit template'}
+        width={560}
+        footer={
+          <>
+            <Button onClick={() => setEditing(null)}>Cancel</Button>
+            <Button variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)} disabled={!draft.name.trim() || !draft.subject.trim() || !draft.body.trim()}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <Field label="Name">
+            <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} maxLength={80} placeholder="Intro email" />
+          </Field>
+          <Field label="Subject">
+            <Input value={draft.subject} onChange={(event) => setDraft({ ...draft, subject: event.target.value })} maxLength={200} placeholder="Hi {{first_name}}" />
+          </Field>
+          <Field label="Body">
+            <Textarea value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} rows={7} placeholder={'Hello {{first_name}},\n\nI wanted to follow up about {{deal_title}}.'} />
+          </Field>
+          {save.error && <p className="text-[12.5px] text-danger">{save.error.message}</p>}
+        </div>
+      </Dialog>
+    </section>
+  )
+}
+
+type DraftStep = { delayDays: number; templateId: string; createTask: boolean }
+
+const emptyStep: DraftStep = { delayDays: 0, templateId: '', createTask: true }
+
+/** Cadences plus the deal-rotting threshold they share a cron window with. */
+export function SequencesSettings() {
+  const toast = useToast()
+  const { data: me } = useMe()
+  const { data, isLoading } = useSequences()
+  const { data: templates } = useEmailTemplates()
+  const [name, setName] = useState('')
+  const [steps, setSteps] = useState<DraftStep[]>([{ ...emptyStep }])
+  const [rotDays, setRotDays] = useState('')
+
+  const saveRot = useApiMutation(
+    (days: number) => api('/workspace/automation', { method: 'PATCH', json: { rotDays: days } }),
+    ['me', 'deals-list', 'deals-board'],
+    { onSuccess: () => toast('Rotting threshold saved') },
+  )
+  const create = useApiMutation(
+    () =>
+      api('/sequences', {
+        method: 'POST',
+        json: { name, steps: steps.map((step) => ({ delayDays: step.delayDays, templateId: step.templateId || null, createTask: step.createTask })) },
+      }),
+    ['sequences'],
+    {
+      onSuccess: () => {
+        setName('')
+        setSteps([{ ...emptyStep }])
+        toast('Cadence created')
+      },
+    },
+  )
+  const toggle = useApiMutation((sequence: Sequence) => api(`/sequences/${sequence.id}`, { method: 'PATCH', json: { active: !sequence.active } }), ['sequences'])
+  const remove = useApiMutation((id: string) => api(`/sequences/${id}`, { method: 'DELETE' }), ['sequences'], {
+    onSuccess: () => toast('Cadence deleted'),
+  })
+
+  const list = data?.items ?? []
+  const templateList = templates?.items ?? []
+  const rotValue = rotDays || String(me?.workspace.rotDays ?? 14)
+
+  return (
+    <section className="mt-10">
+      <h2 className="text-[14px] font-semibold">Cadences</h2>
+      <p className="mt-1 text-[12.5px] text-muted">
+        Steps run every 15 minutes once due. A reply from the contact or a closed deal stops the cadence.
+      </p>
+
+      <form
+        className="mt-3 flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          saveRot.mutate(Number(rotValue))
+        }}
+      >
+        <Field label="Flag a deal as rotting after" className="w-[240px]">
+          <Input type="number" min={1} max={365} value={rotValue} onChange={(event) => setRotDays(event.target.value)} />
+        </Field>
+        <span className="pb-2.5 text-[12.5px] text-muted">days without activity</span>
+        <Button type="submit" loading={saveRot.isPending}>
+          Save
+        </Button>
+      </form>
+
+      <div className="mt-4 divide-y divide-line rounded-card border border-line">
+        {isLoading && <Skeleton className="m-3 h-10" />}
+        {list.map((sequence) => (
+          <div key={sequence.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13.5px] font-medium">{sequence.name}</span>
+              <span className="block truncate text-[12px] text-muted">
+                {sequence.steps.map((step) => (step.createTask ? 'task' : step.templateName ?? 'template')).join(' → ')}
+              </span>
+            </span>
+            <Badge tone={sequence.active ? 'success' : 'neutral'}>{sequence.active ? 'Active' : 'Paused'}</Badge>
+            <span className="text-[12px] tabular-nums text-faint">{sequence.activeCount ?? 0} enrolled</span>
+            <Button size="sm" onClick={() => toggle.mutate(sequence)}>
+              {sequence.active ? 'Pause' : 'Resume'}
+            </Button>
+            <Button size="icon-sm" variant="ghost" aria-label={`Delete ${sequence.name}`} onClick={() => remove.mutate(sequence.id)}>
+              <Trash2 />
+            </Button>
+          </div>
+        ))}
+        {!isLoading && list.length === 0 && <p className="px-4 py-4 text-[12.5px] text-faint">No cadences yet.</p>}
+      </div>
+
+      <form
+        className="mt-3 rounded-card border border-line p-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (name.trim()) create.mutate(undefined)
+        }}
+      >
+        <Field label="New cadence">
+          <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="New lead follow-up" maxLength={80} />
+        </Field>
+        <div className="mt-3 flex flex-col gap-2">
+          {steps.map((step, index) => (
+            <div key={index} className="flex flex-wrap items-center gap-2">
+              <span className="w-12 text-[12px] text-faint">Step {index + 1}</span>
+              <Input
+                type="number"
+                min={0}
+                max={365}
+                value={step.delayDays}
+                aria-label={`Step ${index + 1} delay in days`}
+                className="w-[84px]"
+                onChange={(event) => setSteps(steps.map((item, i) => (i === index ? { ...item, delayDays: Number(event.target.value) } : item)))}
+              />
+              <span className="text-[12px] text-faint">days, then</span>
+              <Select
+                value={step.createTask ? 'task' : step.templateId}
+                aria-label={`Step ${index + 1} action`}
+                className="w-[220px]"
+                onChange={(event) =>
+                  setSteps(
+                    steps.map((item, i) =>
+                      i === index
+                        ? event.target.value === 'task'
+                          ? { ...item, createTask: true, templateId: '' }
+                          : { ...item, createTask: false, templateId: event.target.value }
+                        : item,
+                    ),
+                  )
+                }
+              >
+                <option value="task">Create a task</option>
+                {templateList.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    Send {template.name}
+                  </option>
+                ))}
+              </Select>
+              {steps.length > 1 && (
+                <Button size="icon-sm" variant="ghost" aria-label="Remove step" onClick={() => setSteps(steps.filter((_, i) => i !== index))}>
+                  <Trash2 />
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+        {steps.length < 10 && (
+          <Button size="sm" className="mt-2" onClick={() => setSteps([...steps, { ...emptyStep }])}>
+            <Plus />
+            Add step
+          </Button>
+        )}
+        <div className="mt-3 flex items-center gap-2">
+          <Button variant="primary" type="submit" loading={create.isPending} disabled={!name.trim()}>
+            Create cadence
+          </Button>
+          {create.error && <p className="text-[12.5px] text-danger">{create.error.message}</p>}
+        </div>
+      </form>
     </section>
   )
 }

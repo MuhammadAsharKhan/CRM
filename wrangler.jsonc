@@ -24,8 +24,8 @@
     // Replace with your Firebase project id (Firebase console → Project settings).
     "FIREBASE_PROJECT_ID": "your-firebase-project-id"
   },
-  // Nightly demo reset (03:00 UTC): the public demo workspace is cleared and
-  // re-seeded so visitors cannot leave anything behind.
-  "triggers": { "crons": ["0 3 * * *"] },
+  // Automation. `*/15` runs due cadence steps, `0 7` flags rotting deals and
+  // `0 3` clears and re-seeds the public demo workspace.
+  "triggers": { "crons": ["*/15 * * * *", "0 7 * * *", "0 3 * * *"] },
   "observability": { "enabled": true }
 }

@@ -17,6 +17,7 @@ import { Calendar, Handshake, LayoutGrid, List, Pencil, Plus, Trash2, Upload } f
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
+import { EnrollButton, EnrollmentStatus, UseTemplateButton } from '../components/Automation'
 import { CustomFieldValues } from '../components/CustomFields'
 import { ExportButton, ImportDialog } from '../components/ImportExport'
 import { DealForm } from '../components/forms'
@@ -59,6 +60,7 @@ export function Deals() {
   const [view, setView] = useState<'board' | 'list'>('board')
   const [creating, setCreating] = useState<string | null>(null)
   const [pipelineChoice, setPipelineChoice] = useState<string | null>(null)
+  const [rottingOnly, setRottingOnly] = useState(false)
   const [listPage, setListPage] = useState(0)
   const [importing, setImporting] = useState(false)
   const [more, setMore] = useState<Record<string, Deal[]>>({})
@@ -67,8 +69,8 @@ export function Deals() {
   const pipelines = usePipelines()
   const pipelineList = pipelines.data?.items ?? []
   const pipelineId = pipelineChoice ?? pipelineList.find((p) => p.isDefault)?.id
-  const board = useDealsBoard(60, view === 'board', pipelineId)
-  const list = useDealsList(listPage, 50, pipelineId)
+  const board = useDealsBoard(60, view === 'board', pipelineId, rottingOnly)
+  const list = useDealsList(listPage, 50, pipelineId, rottingOnly)
   const stages = board.data?.stages?.length ? board.data.stages : (pipelineList.find((p) => p.id === pipelineId)?.stages ?? FALLBACK_STAGES)
   const forecast = pipelineList.find((p) => p.id === pipelineId)?.forecast
   const selected = params.get('deal')
@@ -136,6 +138,9 @@ export function Deals() {
                   ))}
                 </Select>
               )}
+              <Button variant={rottingOnly ? 'primary' : 'secondary'} onClick={() => setRottingOnly((value) => !value)} title="Only deals the daily job flagged as going cold">
+                Rotting
+              </Button>
               <ExportButton entity="deals" />
               <Button onClick={() => setImporting(true)}>
                 <Upload />
@@ -448,7 +453,10 @@ function DealCard({ deal, onOpen, overlay }: { deal: Deal; onOpen?: () => void; 
         overlay && 'rotate-[1.5deg] cursor-grabbing shadow-pop',
       )}
     >
-      <p className="line-clamp-2 text-[13.5px] font-medium leading-snug">{deal.title}</p>
+      <p className="flex items-start gap-1.5 text-[13.5px] font-medium leading-snug">
+        {deal.rotting && <span aria-label="Rotting" title="No activity for a while" className="round mt-1.5 size-1.5 shrink-0 bg-danger" />}
+        <span className="line-clamp-2">{deal.title}</span>
+      </p>
       {deal.companyName && <p className="mt-0.5 truncate text-[12.5px] text-muted">{deal.companyName}</p>}
       <div className="mt-3 flex items-center justify-between">
         <span className="text-[13px] font-semibold tabular-nums">{money(deal.value)}</span>
@@ -506,6 +514,7 @@ function ListView({ deals, stages, onOpen }: { deals: Deal[]; stages: PipelineSt
                   <span className="inline-flex items-center gap-2 text-muted">
                     <span className={cx('round size-2', dotFor(d.stage))} />
                     {labelFor(stages, d.stage)}
+                    {d.rotting && <span aria-label="Rotting" title="No activity for a while" className="round size-1.5 bg-danger" />}
                   </span>
                 </td>
                 <td className="px-4 text-right tabular-nums">{money(d.value)}</td>
@@ -617,7 +626,21 @@ function DealDrawer({ id, stages, onClose }: { id: string | null; stages: Pipeli
               </div>
               <Attribution assigneeId={deal.assigneeId} createdBy={deal.createdBy} updatedBy={deal.updatedBy} />
               {(data.customFields?.length ?? 0) > 0 && <CustomFieldValues definitions={data.customFields} data={deal.customData} />}
+              <EnrollmentStatus contactId={deal.contactId ?? undefined} dealId={deal.id} />
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <UseTemplateButton contactId={deal.contactId ?? undefined} dealId={deal.id} />
+              <EnrollButton contactId={deal.contactId ?? undefined} dealId={deal.id} />
+            </div>
+
+            {(deal.nextStep || deal.nextStepAt) && (
+              <div className="rounded-control border border-line px-3 py-2">
+                <span className="text-[12px] text-faint">Next step</span>
+                <p className="text-[13.5px] font-medium">{deal.nextStep ?? 'No description'}</p>
+                {deal.nextStepAt && <p className="text-[12px] text-muted">Due {new Date(deal.nextStepAt).toLocaleDateString()}</p>}
+              </div>
+            )}
 
             <NoteComposer dealId={deal.id} />
             <div>

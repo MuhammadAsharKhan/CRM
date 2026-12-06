@@ -11,7 +11,7 @@ import { markOnboarded, renameWorkspace } from '../tenancy'
 import { INVITABLE_ROLES, createInvitation, isInviteEmail, normalizeEmail } from './invitations'
 import { isValidTimeZone, monthKeyInZone, monthLabel, recentMonthKeys } from '../time'
 import type { Me, Overview, Role } from '../../shared/types'
-import { parseWorkspaceName } from '../../shared/schemas'
+import { parseAutomationSettings, parseWorkspaceName } from '../../shared/schemas'
 import { readPaging } from '../../shared/pagination'
 
 export const workspace = new Hono<AppContext>()
@@ -29,6 +29,7 @@ workspace.get('/me', async (c) => {
       role: ws.role,
       seededAt: ws.seededAt,
       timezone: ws.timezone,
+      rotDays: ws.rotDays,
       onboarded: ws.onboardedAt !== null,
       demoMode: ws.demoMode,
     },
@@ -47,6 +48,18 @@ workspace.patch('/workspace', async (c) => {
   }
   await renameWorkspace(c.get('db'), c.get('workspace'), parsed.value.name, parsed.value.timezone)
   return privateJson(c, { ok: true })
+})
+
+/** The automation settings the daily rotting job reads. */
+workspace.patch('/workspace/automation', async (c) => {
+  const denied = forbidUnless(c, 'manage_settings')
+  if (denied) return denied
+  const json = await readJson(c)
+  if (!json.ok) return fail(c, 'invalid_json', 'The request body is not valid JSON.', 400)
+  const parsed = parseAutomationSettings(json.body)
+  if (!parsed.ok) return fail(c, 'validation_error', 'Check the highlighted fields.', 400, parsed.fields)
+  await c.get('db').prepare(`UPDATE workspaces SET rot_days = ? WHERE id = ?`).bind(parsed.value.rotDays, c.get('workspace').id).run()
+  return privateJson(c, { rotDays: parsed.value.rotDays })
 })
 
 /**

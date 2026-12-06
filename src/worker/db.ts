@@ -8,7 +8,7 @@ import type { AppContext } from './env'
  * are applied by `npm run migrate`; nothing is created at request time.
  * tests/schema-version.test.mjs asserts this equals the highest migration file.
  */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 export class MigrationRequiredError extends Error {
   constructor() {
@@ -142,6 +142,9 @@ export function mapDeal(r: Row) {
     position: Number(r.position ?? 0),
     version: Number(r.version ?? 0),
     closeDate: (r.close_date as string | null) ?? null,
+    nextStep: (r.next_step as string | null) ?? null,
+    nextStepAt: r.next_step_at === null || r.next_step_at === undefined ? null : Number(r.next_step_at),
+    rotting: r.rot_flagged_at !== null && r.rot_flagged_at !== undefined,
     assigneeId: (r.assignee_id as string | null) ?? null,
     createdBy: (r.created_by as string | null) ?? null,
     updatedBy: (r.updated_by as string | null) ?? null,
@@ -162,6 +165,7 @@ export function mapActivity(r: Row) {
     contactName: (r.contact_name as string | null) ?? null,
     dealTitle: (r.deal_title as string | null) ?? null,
     actorId: (r.actor_id as string | null) ?? null,
+    direction: r.direction === 'in' || r.direction === 'out' ? (r.direction as 'in' | 'out') : null,
     createdAt: Number(r.created_at),
   }
 }
@@ -179,6 +183,48 @@ export function mapTask(r: Row) {
     assigneeId: (r.assignee_id as string | null) ?? null,
     createdBy: (r.created_by as string | null) ?? null,
     updatedBy: (r.updated_by as string | null) ?? null,
+    createdAt: Number(r.created_at),
+  }
+}
+
+export function mapEmailTemplate(r: Row) {
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    subject: r.subject as string,
+    body: r.body as string,
+    createdBy: (r.created_by as string | null) ?? null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  }
+}
+
+export function mapSequenceEnrollment(r: Row) {
+  return {
+    id: r.id as string,
+    sequenceId: r.sequence_id as string,
+    sequenceName: (r.sequence_name as string | null) ?? undefined,
+    contactId: r.contact_id as string,
+    contactName: (r.contact_name as string | null) ?? null,
+    dealId: (r.deal_id as string | null) ?? null,
+    dealTitle: (r.deal_title as string | null) ?? null,
+    currentStep: Number(r.current_step ?? 0),
+    nextRunAt: r.next_run_at === null || r.next_run_at === undefined ? null : Number(r.next_run_at),
+    status: r.status as 'active' | 'paused' | 'completed' | 'stopped',
+    stoppedReason: (r.stopped_reason as string | null) ?? null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  }
+}
+
+export function mapNotification(r: Row) {
+  return {
+    id: r.id as string,
+    type: r.type as 'mention' | 'rotting' | 'sequence',
+    title: r.title as string,
+    body: (r.body as string | null) ?? null,
+    link: (r.link as string | null) ?? null,
+    readAt: r.read_at === null || r.read_at === undefined ? null : Number(r.read_at),
     createdAt: Number(r.created_at),
   }
 }

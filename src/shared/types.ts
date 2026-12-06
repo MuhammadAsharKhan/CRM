@@ -73,6 +73,66 @@ export interface LeadForm {
   createdAt: number
 }
 
+export interface EmailTemplate {
+  id: string
+  name: string
+  subject: string
+  body: string
+  createdBy: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** One step of a cadence. `createTask` makes a task instead of sending email. */
+export interface SequenceStep {
+  id: string
+  position: number
+  delayDays: number
+  templateId: string | null
+  templateName?: string | null
+  createTask: boolean
+}
+
+export interface Sequence {
+  id: string
+  name: string
+  active: boolean
+  steps: SequenceStep[]
+  activeCount?: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type EnrollmentStatus = 'active' | 'paused' | 'completed' | 'stopped'
+
+export interface SequenceEnrollment {
+  id: string
+  sequenceId: string
+  sequenceName?: string
+  contactId: string
+  contactName?: string | null
+  dealId: string | null
+  dealTitle?: string | null
+  currentStep: number
+  nextRunAt: number | null
+  status: EnrollmentStatus
+  stoppedReason: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type NotificationType = 'mention' | 'rotting' | 'sequence'
+
+export interface Notification {
+  id: string
+  type: NotificationType
+  title: string
+  body: string | null
+  link: string | null
+  readAt: number | null
+  createdAt: number
+}
+
 export interface LeadFormSubmission {
   id: string
   formId: string
@@ -142,6 +202,10 @@ export interface Deal {
   pipelineId: string
   customData?: CustomData
   closeDate: string | null
+  nextStep: string | null
+  nextStepAt: number | null
+  /** True once the daily job flagged the deal as going cold. */
+  rotting?: boolean
   assigneeId: string | null
   assigneeName?: string | null
   createdBy: string | null
@@ -160,6 +224,8 @@ export interface Activity {
   contactName?: string | null
   dealTitle?: string | null
   actorId: string | null
+  /** 'in' marks a reply from the contact, which stops that contact's cadences. */
+  direction: 'in' | 'out' | null
   createdAt: number
 }
 
@@ -209,6 +275,8 @@ export interface Me {
     role: Role
     seededAt: number | null
     timezone: string
+    /** Days without activity before a deal is flagged as rotting. */
+    rotDays: number
     /** False until the person finished /onboarding for this workspace. */
     onboarded: boolean
     /** True for the public, read-only demo workspace. */

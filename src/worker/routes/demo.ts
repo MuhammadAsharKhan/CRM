@@ -89,6 +89,7 @@ async function ensureDemoWorkspace(db: D1Database): Promise<WorkspaceRef> {
     role: 'viewer',
     seededAt,
     timezone: row?.timezone ?? 'UTC',
+    rotDays: 14,
     onboardedAt: t,
     demoMode: true,
   }
