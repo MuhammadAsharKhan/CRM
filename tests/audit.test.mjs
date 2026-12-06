@@ -55,6 +55,31 @@ describe('audit log', async () => {
     assert.deepEqual(none, [])
   })
 
+  test('a failing bookkeeping write never fails the save', async () => {
+    // Make the audit insert fail at the database: the deal must still be created.
+    h.db.sqlite.exec(`CREATE TRIGGER audit_offline BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit offline'); END`)
+    try {
+      const saved = await h.request('/deals', { method: 'POST', json: { title: 'Saved without an audit row' } })
+      assert.equal(saved.status, 201, 'the save survives a broken audit write')
+    } finally {
+      h.db.sqlite.exec('DROP TRIGGER audit_offline')
+    }
+
+    // The same for the webhook queue, which the same middleware writes.
+    h.db.sqlite.exec(`CREATE TRIGGER webhooks_offline BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'queue offline'); END`)
+    try {
+      const saved = await h.request('/deals', { method: 'POST', json: { title: 'Saved without a webhook row' } })
+      assert.equal(saved.status, 201, 'the save survives a broken webhook write')
+    } finally {
+      h.db.sqlite.exec('DROP TRIGGER webhooks_offline')
+    }
+
+    // And the log works again once the table is back.
+    const after = await h.request('/deals', { method: 'POST', json: { title: 'Logged after the outage' } })
+    const events = (await h.request('/audit?pageSize=100')).body.items
+    assert.ok(events.some((event) => event.action === 'deal.create' && event.targetId === after.body.deal.id))
+  })
+
   test('members and viewers cannot read the log', async () => {
     h.setRole('member')
     assert.equal((await h.request('/audit')).status, 403)

@@ -9,7 +9,7 @@ import { id, now } from './db'
 import type { Env } from './env'
 
 /** The first attempt plus three retries, then the delivery fails for good. */
-export const MAX_ATTEMPTS = 4
+const MAX_ATTEMPTS = 4
 const RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000]
 const DELIVERY_TIMEOUT_MS = 5000
 const BATCH = 50
@@ -77,7 +77,8 @@ export async function enqueueWebhooks(
   db: D1Database,
   workspaceId: string,
   event: WebhookEvent,
-  payload: Record<string, unknown>,
+  /** The exact JSON body that will be signed and POSTed. */
+  body: string,
   at = now(),
 ): Promise<number> {
   const hooks = await db
@@ -97,7 +98,6 @@ export async function enqueueWebhooks(
   }
   if (!matches.length) return 0
 
-  const body = JSON.stringify(payload)
   await db.batch(
     matches.map((webhookId) =>
       db

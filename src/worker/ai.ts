@@ -9,7 +9,7 @@ import type { Env } from './env'
 export const AI_DAILY_CAP = 50
 
 /** UTC day key, matching Workers AI's own daily reset (00:00 UTC). */
-export function aiDay(at = Date.now()): string {
+function aiDay(at = Date.now()): string {
   return new Date(at).toISOString().slice(0, 10)
 }
 
@@ -17,19 +17,19 @@ export function aiDay(at = Date.now()): string {
  * Takes one call from the workspace's daily allowance. Returns null when the
  * cap is already spent; the UPDATE is guarded, so the count never exceeds it.
  */
-export async function consumeAiCall(db: D1Database, workspaceId: string, cap = AI_DAILY_CAP): Promise<{ remaining: number } | null> {
+export async function consumeAiCall(db: D1Database, workspaceId: string): Promise<{ remaining: number } | null> {
   const day = aiDay()
   const claimed = await db
     .prepare(
       `INSERT INTO ai_usage (workspace_id, day, count) VALUES (?, ?, 1)
        ON CONFLICT(workspace_id, day) DO UPDATE SET count = count + 1 WHERE count < ?`,
     )
-    .bind(workspaceId, day, cap)
+    .bind(workspaceId, day, AI_DAILY_CAP)
     .run()
   if (!claimed.meta.changes) return null
 
   const row = await db.prepare(`SELECT count FROM ai_usage WHERE workspace_id = ? AND day = ?`).bind(workspaceId, day).first<{ count: number }>()
-  return { remaining: Math.max(0, cap - Number(row?.count ?? cap)) }
+  return { remaining: Math.max(0, AI_DAILY_CAP - Number(row?.count ?? AI_DAILY_CAP)) }
 }
 
 export interface DraftActivity {

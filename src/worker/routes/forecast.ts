@@ -91,7 +91,10 @@ goals.patch('/:id', async (c) => {
   if (denied) return denied
   const db = c.get('db')
   const workspaceId = c.get('workspace').id
-  const existing = await db.prepare(`SELECT id FROM goals WHERE workspace_id = ? AND id = ?`).bind(workspaceId, c.req.param('id')).first<{ id: string }>()
+  const existing = await db
+    .prepare(`SELECT id, period FROM goals WHERE workspace_id = ? AND id = ?`)
+    .bind(workspaceId, c.req.param('id'))
+    .first<{ id: string; period: ForecastPeriod }>()
   if (!existing) return fail(c, 'not_found', 'Not found.', 404)
 
   const json = await readJson(c)
@@ -115,8 +118,7 @@ goals.patch('/:id', async (c) => {
     .bind(value.target ?? null, value.userId !== undefined ? 1 : 0, value.userId ?? null, now(), workspaceId, existing.id)
     .run()
 
-  const row = await db.prepare(`SELECT period FROM goals WHERE workspace_id = ? AND id = ?`).bind(workspaceId, existing.id).first<{ period: ForecastPeriod }>()
-  const list = await goalsFor(db, workspaceId, row?.period ?? 'month', c.get('workspace').timezone)
+  const list = await goalsFor(db, workspaceId, existing.period, c.get('workspace').timezone)
   return privateJson(c, { goal: list.find((goal) => goal.id === existing.id) ?? null })
 })
 

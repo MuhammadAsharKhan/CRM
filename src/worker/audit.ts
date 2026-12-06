@@ -2,11 +2,14 @@
 // each route: a new endpoint cannot forget to log, and the log can never disagree
 // with what the API actually did. The same pass queues webhook deliveries for the
 // record events, keeping both hooks in one place.
+//
+// The save has already happened by the time this runs, so bookkeeping failures are
+// logged and swallowed: an audit or webhook write must never turn a 201 into a 500.
 
-import type { MiddlewareHandler } from 'hono'
+import type { Context, MiddlewareHandler } from 'hono'
 
-import type { AppContext } from './env'
 import { id, now } from './db'
+import type { AppContext } from './env'
 import { enqueueWebhooks, isWebhookEvent } from './webhooks'
 
 /** Path segment → the record type it acts on. Unknown segments are not logged. */
@@ -60,18 +63,11 @@ async function responseData(response: Response): Promise<Record<string, unknown>
   }
 }
 
-export const recordMutations: MiddlewareHandler<AppContext> = async (c, next) => {
-  await next()
-
+async function record(c: Context<AppContext>): Promise<void> {
   const method = c.req.method
   if (method === 'GET' || method === 'HEAD' || c.res.status >= 400) return
 
-  let workspace
-  try {
-    workspace = c.get('workspace')
-  } catch {
-    return
-  }
+  const workspace = c.get('workspace')
   // The demo refuses every mutation, so there is nothing to attribute.
   if (!workspace || workspace.demoMode) return
 
@@ -81,44 +77,53 @@ export const recordMutations: MiddlewareHandler<AppContext> = async (c, next) =>
 
   const body = await responseData(c.res)
   const fromPath = segments.slice(1).find(looksLikeId)
-
   const action = method === 'POST' ? (segments.length === 1 || looksLikeId(segments[segments.length - 1]) ? 'create' : segments[segments.length - 1]) : VERB[method]
   if (!action) return
 
   const targetId = fromPath ?? idFromBody(body)
+  const db = c.get('db')
   const t = now()
 
-  await c.get('db').batch([
-    c
-      .get('db')
-      .prepare(
-        `INSERT INTO audit_events (id, workspace_id, actor_id, action, target_type, target_id, metadata, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        id(),
-        workspace.id,
-        c.get('identity').userId,
-        `${targetType}.${action}`,
-        targetType,
-        targetId,
-        // Record payloads can be large; the log keeps the shape, not the bytes.
-        JSON.stringify({ method, path: c.req.path, status: c.res.status }),
-        t,
-      ),
-  ])
+  await db
+    .prepare(
+      `INSERT INTO audit_events (id, workspace_id, actor_id, action, target_type, target_id, metadata, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id(),
+      workspace.id,
+      c.get('identity').userId,
+      `${targetType}.${action}`,
+      targetType,
+      targetId,
+      // Record payloads can be large; the log keeps the shape, not the bytes.
+      JSON.stringify({ method, path: c.req.path, status: c.res.status }),
+      t,
+    )
+    .run()
 
   const event = `${targetType}.${PAST[action] ?? ''}`
   if (!isWebhookEvent(event)) return
 
   const record = body?.[targetType] ?? body ?? {}
+  // A truncated payload is worse than none: drop the data rather than send half.
   const payload = JSON.stringify({ event, targetType, targetId, data: record })
-  await enqueueWebhooks(
-    c.get('db'),
-    workspace.id,
-    event,
-    // A truncated payload is worse than none: drop it rather than send half.
-    payload.length <= 16_000 ? { event, targetType, targetId, data: record } : { event, targetType, targetId },
-    t,
-  )
+  await enqueueWebhooks(db, workspace.id, event, payload.length <= 16_000 ? payload : JSON.stringify({ event, targetType, targetId }), t)
+}
+
+export const recordMutations: MiddlewareHandler<AppContext> = async (c, next) => {
+  await next()
+  try {
+    await record(c)
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        event: 'bookkeeping_failed',
+        requestId: c.get('requestId'),
+        path: c.req.path,
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    )
+  }
 }

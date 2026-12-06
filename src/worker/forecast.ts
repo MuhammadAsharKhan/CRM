@@ -5,7 +5,7 @@
 import type { Forecast, ForecastBucket, ForecastPeriod } from '../shared/types'
 import { monthKeyInZone } from './time'
 
-export interface PeriodWindow {
+interface PeriodWindow {
   /** Inclusive, YYYY-MM-DD. */
   start: string
   /** Exclusive, YYYY-MM-DD. */
@@ -13,7 +13,7 @@ export interface PeriodWindow {
 }
 
 /** The month or quarter containing `at`, in the workspace's calendar. */
-export function periodWindow(period: ForecastPeriod, timezone: string, at = Date.now()): PeriodWindow {
+function periodWindow(period: ForecastPeriod, timezone: string, at = Date.now()): PeriodWindow {
   const [year, month] = monthKeyInZone(at, timezone).split('-').map(Number)
   const firstMonth = period === 'quarter' ? Math.floor((month - 1) / 3) * 3 + 1 : month
   const months = period === 'quarter' ? 3 : 1

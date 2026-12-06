@@ -251,7 +251,10 @@ export async function runScheduled(cron: string, env: Env): Promise<void> {
     case CRON_SEQUENCES:
       await runSequences(env)
       // Webhook deliveries share the 15-minute window; the queue is claim-guarded.
-      await processWebhookDeliveries(env)
+      // A delivery failure must not abort the job or skip anything else.
+      await processWebhookDeliveries(env).catch((error: unknown) => {
+        log('webhooks', { error: error instanceof Error ? error.message : String(error) })
+      })
       return
     case CRON_ROTTING:
       await runRotting(env)
