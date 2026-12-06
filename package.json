@@ -31,7 +31,12 @@
     "motion": "^14.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "react-router": "^8.5.0"
+    "react-router": "^8.5.1"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.13.6",
+    "undici": "^7.30.1",
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.64.0",

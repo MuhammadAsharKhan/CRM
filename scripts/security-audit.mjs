@@ -40,9 +40,12 @@ function fromBunLock(path) {
 }
 
 function installedPackages() {
+  // The committed lockfile is the contract CI installs from, so scan that first:
+  // a stray `node_modules/.package-lock.json` left by an npm command would
+  // otherwise describe a different (smaller) tree than the one that ships.
+  if (existsSync('bun.lock')) return fromBunLock('bun.lock')
   if (existsSync('package-lock.json')) return fromNpmLock('package-lock.json')
   if (existsSync('node_modules/.package-lock.json')) return fromNpmLock('node_modules/.package-lock.json')
-  if (existsSync('bun.lock')) return fromBunLock('bun.lock')
   throw new Error('No lockfile found. Install dependencies first (bun install).')
 }
 
