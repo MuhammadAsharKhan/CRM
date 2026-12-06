@@ -154,6 +154,9 @@ Deployed crm triggers (2.78 sec)
 Current Version ID: 98c96697-5d7b-451b-9097-d159e0c2f84f
 ```
 
+The currently serving version is `24abd587-32a4-41f0-b3cf-213904605887`, a
+rebuild after the dependency pins in section 7.
+
 `npm run deploy` is not a script: build first, then `wrangler deploy`, because
 the Vite plugin redirects `wrangler.jsonc` to the generated
 `dist/crm/wrangler.json` and only a fresh build has the assets it points at.
@@ -238,6 +241,17 @@ Repository secrets required for the deploy job:
 
 `.github/workflows/backup.yml` exports D1 nightly (`wrangler d1 export … --remote`)
 and keeps the SQL as a workflow artifact for 30 days.
+
+Run on PR #1 (`deploy/production-setup`, commit `8a9b083`), run id
+[47681505759](https://github.com/MuhammadAsharKhan/CRM/actions/runs/47681505759):
+install, typecheck, tenant lint, 242/242 tests, audit (no HIGH/CRITICAL) and
+build all green. The deploy job is `main`-only, so the PR itself never deploys;
+until the two secrets above exist, a merge to `main` fails at that job by
+design rather than deploying with missing credentials.
+
+The audit gate passes because every HIGH advisory on the tree had a published
+fix: `react-router` 8.5.3, plus `overrides` for `@grpc/grpc-js` (Firestore),
+`undici` and `ws` (Miniflare). Local and CI scans both read `bun.lock`.
 
 ## 8. Repeating it from scratch
 
