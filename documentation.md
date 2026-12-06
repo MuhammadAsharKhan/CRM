@@ -406,7 +406,7 @@ Rules enforced in code:
 - `kv_namespaces`: `FIREBASE_PUBLIC_JWK_CACHE_KV` — caches Google's signing keys between requests
 - `vars.FIREBASE_PROJECT_ID`: the Firebase project ID tokens must belong to (placeholder committed)
 - `triggers.crons`: `*/15 * * * *` (cadence steps), `0 7 * * *` (rotting deals) and `0 3 * * *` (nightly demo reset)
-- `vars`: `BREVO_API_KEY` / `RESEND_API_KEY` are optional Worker secrets, never client config. Without one, email actions fall back to a `mailto:` draft
+- `vars`: `BREVO_API_KEY` or `RESEND_API_KEY` (an optional Worker secret, never client config) turns on real sending; `EMAIL_FROM` sets the sender, which must be a verified address at the provider. Without a key, email actions fall back to a `mailto:` draft
 - `observability`: enabled
 
 ### Browser config (`.env`, see `.env.example`)

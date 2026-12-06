@@ -6,7 +6,7 @@ import { id, now } from './db'
 const MENTION = /@\[([^\]]+)\]\(([^)]+)\)/g
 
 /** Every `@[Name](userId)` in an activity body, de-duplicated. */
-export function parseMentions(body: string): string[] {
+function parseMentions(body: string): string[] {
   const ids = new Set<string>()
   for (const match of body.matchAll(MENTION)) {
     const userId = match[2].trim()
@@ -16,7 +16,7 @@ export function parseMentions(body: string): string[] {
 }
 
 /** The body as a person reads it: `@[Ada](u1)` → `@Ada`. */
-export function mentionText(body: string): string {
+function mentionText(body: string): string {
   return body.replace(MENTION, (_match, name: string) => `@${name}`)
 }
 

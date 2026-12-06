@@ -219,12 +219,7 @@ export function NotificationsBell() {
       </button>
       {open && (
         <div className="absolute right-0 top-11 z-40 w-[320px] rounded-card border border-line bg-surface p-2 shadow-dialog">
-          <div className="flex items-center justify-between px-1.5 pb-1.5">
-            <span className="text-[12.5px] font-semibold">Notifications</span>
-            <Link to={href('/settings')} onClick={() => setOpen(false)} className="text-[12px] text-muted hover:text-fg">
-              Settings
-            </Link>
-          </div>
+          <div className="px-1.5 pb-1.5 text-[12.5px] font-semibold">Notifications</div>
           {items.length === 0 ? (
             <p className="px-1.5 py-4 text-center text-[12.5px] text-faint">Nothing yet.</p>
           ) : (

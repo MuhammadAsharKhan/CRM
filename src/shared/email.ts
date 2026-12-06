@@ -7,17 +7,7 @@ export type MergeTag = (typeof MERGE_TAGS)[number]
 
 export type MergeContext = Record<MergeTag, string>
 
-export const EMPTY_CONTEXT: MergeContext = {
-  first_name: '',
-  last_name: '',
-  company: '',
-  deal_title: '',
-  deal_value: '',
-  owner_name: '',
-  my_name: '',
-}
-
-export function escapeHtml(value: string): string {
+function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char)
 }
 
@@ -28,11 +18,6 @@ function substitute(text: string, context: Partial<MergeContext>): string {
     if (!(MERGE_TAGS as readonly string[]).includes(key)) return match
     return context[key] ?? ''
   })
-}
-
-/** Replaces `{{tag}}` with the escaped value, for HTML fragments. */
-export function renderMerge(text: string, context: Partial<MergeContext>): string {
-  return escapeHtml(substitute(text, context))
 }
 
 /**
@@ -48,14 +33,4 @@ export function renderEmail(template: { subject: string; body: string }, context
     .map((paragraph) => `<p>${paragraph.replace(/\n/g, '<br />')}</p>`)
     .join('\n')
   return { subject, text, html }
-}
-
-/** The merge tags actually used by a template, for the editor's help line. */
-export function usedMergeTags(text: string): MergeTag[] {
-  const found = new Set<MergeTag>()
-  for (const match of text.matchAll(/{{\s*([a-z_]+)\s*}}/gi)) {
-    const key = match[1].toLowerCase() as MergeTag
-    if ((MERGE_TAGS as readonly string[]).includes(key)) found.add(key)
-  }
-  return [...found]
 }

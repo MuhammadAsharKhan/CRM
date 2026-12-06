@@ -6,7 +6,7 @@ import { emailProvider, mergeContextFor, sendEmail } from './email'
 import type { Env } from './env'
 import { resetDemoWorkspace } from './routes/demo'
 import { renderEmail } from '../shared/email'
-import { CLOSED_STAGES } from './sequences'
+import { CLOSED_STAGES, stepsFor, type StepRow } from './sequences'
 
 export const CRON_SEQUENCES = '*/15 * * * *'
 export const CRON_ROTTING = '0 7 * * *'
@@ -29,13 +29,6 @@ interface DueEnrollment {
   deal_id: string | null
   current_step: number
   sequence_name: string
-}
-
-interface StepRow {
-  position: number
-  delay_days: number
-  template_id: string | null
-  create_task: number
 }
 
 /**
@@ -69,11 +62,7 @@ export async function runSequences(env: Env, at = Date.now()): Promise<{ process
   for (const enrollment of due.results) {
     let steps = stepCache.get(enrollment.sequence_id)
     if (!steps) {
-      const rows = await db
-        .prepare(`SELECT position, delay_days, template_id, create_task FROM sequence_steps WHERE sequence_id = ? ORDER BY position ASC`)
-        .bind(enrollment.sequence_id)
-        .all<StepRow>()
-      steps = rows.results
+      steps = await stepsFor(db, enrollment.sequence_id)
       stepCache.set(enrollment.sequence_id, steps)
     }
 

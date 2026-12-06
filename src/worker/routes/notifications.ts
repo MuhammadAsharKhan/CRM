@@ -47,19 +47,13 @@ notifications.post('/read-all', async (c) => {
 })
 
 notifications.post('/:id/read', async (c) => {
+  // Marking an already-read row again still matches, so zero changes means the
+  // id is not this user's notification in this workspace.
   const result = await c
     .get('db')
-    .prepare(`UPDATE notifications SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND id = ? AND read_at IS NULL`)
+    .prepare(`UPDATE notifications SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND id = ?`)
     .bind(now(), c.get('workspace').id, c.get('identity').userId, c.req.param('id'))
     .run()
-  if (!result.meta.changes) {
-    // Already read is fine; a notification that is not yours is not.
-    const row = await c
-      .get('db')
-      .prepare(`SELECT id FROM notifications WHERE workspace_id = ? AND user_id = ? AND id = ?`)
-      .bind(c.get('workspace').id, c.get('identity').userId, c.req.param('id'))
-      .first<{ id: string }>()
-    if (!row) return fail(c, 'not_found', 'Not found.', 404)
-  }
+  if (!result.meta.changes) return fail(c, 'not_found', 'Not found.', 404)
   return privateJson(c, { ok: true })
 })

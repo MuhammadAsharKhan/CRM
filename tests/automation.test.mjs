@@ -243,7 +243,9 @@ describe('automation', async () => {
   })
 
   test('an unknown cron pattern is ignored, not guessed', async () => {
+    const before = h.db.sqlite.prepare('SELECT COUNT(*) AS n FROM notifications').get().n
     await h.cron('1 2 3 4 5')
-    assert.ok(true)
+
+    assert.equal(h.db.sqlite.prepare('SELECT COUNT(*) AS n FROM notifications').get().n, before, 'nothing was written')
   })
 })
