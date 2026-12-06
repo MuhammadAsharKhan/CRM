@@ -6,7 +6,7 @@ real output. Replace ids only if you are deploying to a different account.
 | Thing | Value |
 | --- | --- |
 | Cloudflare account | `asharkhanggc@gmail.com` (`1a88396fe00705e013f6c95d664b3739`) |
-| Worker URL | **https://crm.ashar-crm.workers.dev** |
+| Worker URL | **https://crm.muhammadashar.workers.dev** |
 | D1 database `crm` | `e7bc7508-451c-4215-b4f0-224c5809ecbd` |
 | KV `PUBLIC_JWK_CACHE_KV` | `2f79901dc875464ab91ec26f0188281c` |
 | R2 `crm-files` | created 2026-12-06T18:11:45Z (`FILES` binding, see step 3) |
@@ -64,7 +64,7 @@ back:
 
 ```console
 PATCH -> 200
-authorizedDomains: localhost, hackathon-92d97.firebaseapp.com, hackathon-92d97.web.app, crm.ashar-crm.workers.dev
+authorizedDomains: localhost, hackathon-92d97.firebaseapp.com, hackathon-92d97.web.app, crm.muhammadashar.workers.dev
 authorized: true
 ```
 
@@ -151,7 +151,7 @@ $ npm run build
 $ npx wrangler deploy
 Uploaded crm (9.63 sec)
 Deployed crm triggers (2.78 sec)
-  https://crm.ashar-crm.workers.dev
+  https://crm.muhammadashar.workers.dev
   schedule: */15 * * * *
   schedule: 0 7 * * *
   schedule: 0 3 * * *
@@ -166,9 +166,11 @@ the Vite plugin redirects `wrangler.jsonc` to the generated
 `dist/crm/wrangler.json` and only a fresh build has the assets it points at.
 
 The first deploy on a new account also registers a `workers.dev` subdomain
-(`ashar-crm`); the certificate for a brand-new subdomain can take a minute or
-two to answer TLS, which shows up as `schannel: SEC_E_ILLEGAL_MESSAGE` or
-`ssl alert handshake failure` until it is ready.
+(`muhammadashar`, after starting on `ashar-crm`); a brand-new subdomain's
+certificate takes a couple of minutes to answer TLS, which shows up as
+`ERR_SSL_VERSION_OR_CIPHER_MISMATCH` / `SSL alert handshake failure` until it is
+ready. The old `ashar-crm` host stops resolving the moment the account subdomain
+changes — a `workers.dev` account has exactly one namespace.
 
 ## 5. Seed the public demo
 
@@ -176,7 +178,7 @@ two to answer TLS, which shows up as `schannel: SEC_E_ILLEGAL_MESSAGE` or
 cron clears and re-seeds it nightly:
 
 ```console
-$ curl -s https://crm.ashar-crm.workers.dev/api/demo/me
+$ curl -s https://crm.muhammadashar.workers.dev/api/demo/me
 {"user":{"sub":"demo-user","name":"Demo visitor","email":""},
  "workspace":{"id":"ws-demo","name":"Acme Co (demo)","role":"viewer",
  "seededAt":1796577588175,"timezone":"UTC","rotDays":14,"onboarded":true,"demoMode":true},
@@ -189,26 +191,26 @@ with `node scripts/seed-demo.mjs --remote`.
 ## 6. Smoke tests (production)
 
 ```console
-$ curl -s -o /tmp/landing.html -w "status=%{http_code} type=%{content_type}\n" https://crm.ashar-crm.workers.dev/
+$ curl -s -o /tmp/landing.html -w "status=%{http_code} type=%{content_type}\n" https://crm.muhammadashar.workers.dev/
 status=200 type=text/html
 <title>Folio — customer relationships, in one place</title>
 
-$ curl -s -w "\nstatus=%{http_code}\n" https://crm.ashar-crm.workers.dev/api/health
+$ curl -s -w "\nstatus=%{http_code}\n" https://crm.muhammadashar.workers.dev/api/health
 {"ok":true,"status":"ok","appVersion":"0.1.0",
- "instanceId":"crm.ashar-crm.workers.dev","schemaVersion":14,"appliedSchemaVersion":14,
+ "instanceId":"crm.muhammadashar.workers.dev","schemaVersion":14,"appliedSchemaVersion":14,
  "checkedAt":"2026-12-06T18:13:21.216Z",
  "checks":{"database":{"status":"ok"},"storage":{"status":"ok"},"assets":{"status":"ok"}}}
 status=200
 
-$ curl -s -w "\nstatus=%{http_code}\n" https://crm.ashar-crm.workers.dev/api/me
+$ curl -s -w "\nstatus=%{http_code}\n" https://crm.muhammadashar.workers.dev/api/me
 {"error":"unauthenticated","message":"Sign in to continue."}
 status=401
 
-$ curl -s -w "\nstatus=%{http_code}\n" https://crm.ashar-crm.workers.dev/api/public/share/not-a-real-token
+$ curl -s -w "\nstatus=%{http_code}\n" https://crm.muhammadashar.workers.dev/api/public/share/not-a-real-token
 {"error":"not_found","message":"This link is no longer available."}
 status=404
 
-$ curl -s -w "\nstatus=%{http_code}\n" -X POST https://crm.ashar-crm.workers.dev/api/public/forms/website-enquiries \
+$ curl -s -w "\nstatus=%{http_code}\n" -X POST https://crm.muhammadashar.workers.dev/api/public/forms/website-enquiries \
     -H 'content-type: application/json' \
     -d '{"name":"Sam Visitor","email":"sam.visitor@example.test","company":"Visitor Co"}'
 {"ok":true,"contactId":"d0b4e579-fc20-4260-834a-a491c6a90aa7"}
