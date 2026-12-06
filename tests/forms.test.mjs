@@ -87,10 +87,10 @@ describe('web-to-lead forms', async () => {
     assert.equal(response.body.error, 'validation_error')
   })
 
-  test('the rate limit answers 429 after ten submissions from one address', async () => {
+  test('the rate limit answers 429 after twenty submissions from one address', async () => {
     const headers = ip('203.0.113.99')
     let limited = null
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 22; i++) {
       const response = await h.request('/public/forms/contact-us', {
         method: 'POST',
         token: null,

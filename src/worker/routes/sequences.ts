@@ -190,8 +190,8 @@ sequences.post('/:id/enroll', async (c) => {
   }
 
   const firstStep = await db
-    .prepare(`SELECT delay_days FROM sequence_steps WHERE sequence_id = ? ORDER BY position ASC LIMIT 1`)
-    .bind(sequenceId)
+    .prepare(`SELECT delay_days FROM sequence_steps WHERE workspace_id = ? AND sequence_id = ? ORDER BY position ASC LIMIT 1`)
+    .bind(workspaceId, sequenceId)
     .first<{ delay_days: number }>()
   if (!firstStep) return fail(c, 'validation_error', 'Add a step before enrolling anyone.', 400, { steps: 'This cadence has no steps.' })
 

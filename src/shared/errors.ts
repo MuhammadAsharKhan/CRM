@@ -7,6 +7,7 @@ export type ErrorCode =
   | 'invitation_expired'
   | 'invitation_used'
   | 'already_member'
+  | 'last_owner'
   | 'invalid_assignee'
   | 'cross_workspace_link'
   | 'validation_error'

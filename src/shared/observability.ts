@@ -23,12 +23,21 @@ export function redact(value: string, maxLength = MAX_TEXT): string {
 
 export type LogValue = string | number | boolean | null | undefined
 
+/** A key whose value is a credential, whatever it looks like. */
+const SECRET_KEY = /(pass(word|phrase)?|secret|token|api[_-]?key|authorization|cookie|idempotency)/i
+
 /** Redacts string fields of a structured log object; leaves numbers/booleans alone. */
 export function redactFields(fields: Record<string, LogValue>): Record<string, string | number | boolean | null> {
   const out: Record<string, string | number | boolean | null> = {}
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue
-    out[key] = typeof value === 'string' ? redact(value, 1000) : value
+    if (typeof value !== 'string') {
+      out[key] = value
+      continue
+    }
+    // A field *named* like a credential is redacted even when the value has no
+    // recognisable shape: a short token is still a token.
+    out[key] = SECRET_KEY.test(key) && value.length > 0 ? '[redacted]' : redact(value, 1000)
   }
   return out
 }

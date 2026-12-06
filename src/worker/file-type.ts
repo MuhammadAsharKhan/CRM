@@ -44,8 +44,13 @@ export async function sniffMime(file: File): Promise<SniffedMime | null> {
   if (ascii(head, 0, 5) === '%PDF-') return 'application/pdf'
   if (startsWith(head, [0x50, 0x4b, 0x03, 0x04]) || startsWith(head, [0x50, 0x4b, 0x05, 0x06])) return 'application/zip'
 
+  // SVG is markup, not a picture: served inline it would be a script host on our
+  // own origin. The bytes are refused here so no upload path can store one.
+  const asciiHead = ascii(head, 0, Math.min(head.length, 512)).toLowerCase()
+  if (asciiHead.includes('<svg') || asciiHead.includes('<?xml')) return null
+
   if (looksLikeText(head)) {
-    const text = ascii(head, 0, Math.min(head.length, 512)).toLowerCase()
+    const text = asciiHead
     return text.includes(';') || text.includes('\t') || text.includes('\n') ? 'text/csv' : 'text/plain'
   }
   return null

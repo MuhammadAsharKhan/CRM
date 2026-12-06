@@ -27,7 +27,7 @@ activities.get('/', async (c) => {
     return fail(c, 'validation_error', 'Filter by contactId, dealId or companyId.', 400)
   }
   const paging = readPaging(params, 50)
-  const where = ['a.workspace_id = ?']
+  const where: string[] = []
   const binds: unknown[] = [workspaceId]
   if (contactId) {
     where.push('a.contact_id = ?')
@@ -41,12 +41,12 @@ activities.get('/', async (c) => {
     where.push('a.company_id = ?')
     binds.push(companyId)
   }
-  const clause = where.join(' AND ')
+  const clause = where.length ? ` AND ${where.join(' AND ')}` : ''
   const [rows, count] = await db.batch([
     db
-      .prepare(`${ACTIVITY_SELECT} WHERE ${clause} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`)
+      .prepare(`${ACTIVITY_SELECT} WHERE a.workspace_id = ?${clause} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`)
       .bind(...binds, paging.pageSize, paging.offset),
-    db.prepare(`SELECT COUNT(*) AS n FROM activities a WHERE ${clause}`).bind(...binds),
+    db.prepare(`SELECT COUNT(*) AS n FROM activities a WHERE a.workspace_id = ?${clause}`).bind(...binds),
   ])
   const total = Number((count.results[0] as { n: number }).n)
   return privateJson(c, {

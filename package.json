@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "audit": "node scripts/security-audit.mjs",
+    "check:tenant": "node scripts/check-tenant-sql.mjs",
     "test:unit": "node --test tests/migration.test.mjs",
     "backup": "node scripts/backup-before-migration.mjs",
     "verify:migration": "node scripts/verify-workspace-migration.mjs"

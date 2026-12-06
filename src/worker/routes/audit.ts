@@ -22,7 +22,7 @@ auditRoutes.get('/', async (c) => {
   const db = c.get('db')
   const workspaceId = c.get('workspace').id
 
-  const where = ['a.workspace_id = ?']
+  const where: string[] = []
   const binds: unknown[] = [workspaceId]
   const actorId = params.get('actorId')
   if (actorId) {
@@ -41,10 +41,13 @@ auditRoutes.get('/', async (c) => {
       .prepare(
         `SELECT a.*, COALESCE(NULLIF(u.name, ''), NULLIF(u.email, '')) AS actor_name
          FROM audit_events a LEFT JOIN users u ON u.id = a.actor_id
-         WHERE ${where.join(' AND ')} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,
+         WHERE a.workspace_id = ?${where.length ? ` AND ${where.join(' AND ')}` : ''}
+         ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,
       )
       .bind(...binds, paging.pageSize, paging.offset),
-    db.prepare(`SELECT COUNT(*) AS n FROM audit_events a WHERE ${where.join(' AND ')}`).bind(...binds),
+    db
+      .prepare(`SELECT COUNT(*) AS n FROM audit_events a WHERE a.workspace_id = ?${where.length ? ` AND ${where.join(' AND ')}` : ''}`)
+      .bind(...binds),
   ])
 
   const total = Number((count.results[0] as { n: number }).n)

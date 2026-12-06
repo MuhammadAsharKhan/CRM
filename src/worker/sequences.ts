@@ -48,7 +48,11 @@ export interface StepRow {
 /** The steps of one cadence, in order. */
 export async function stepsFor(db: D1Database, sequenceId: string): Promise<StepRow[]> {
   const rows = await db
-    .prepare(`SELECT id, position, delay_days, template_id, create_task FROM sequence_steps WHERE sequence_id = ? ORDER BY position ASC`)
+    .prepare(
+      `SELECT ss.id, ss.position, ss.delay_days, ss.template_id, ss.create_task
+       FROM sequence_steps ss JOIN sequences s ON s.id = ss.sequence_id AND s.workspace_id = ss.workspace_id
+       WHERE ss.sequence_id = ? ORDER BY ss.position ASC`,
+    )
     .bind(sequenceId)
     .all<StepRow>()
   return rows.results

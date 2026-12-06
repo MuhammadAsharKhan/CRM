@@ -53,6 +53,44 @@ test('a mislabelled CSV is stored with its sniffed type and forced to download',
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
 })
 
+test('an SVG is refused whether it is labelled as one or disguised as an image', async () => {
+  const contactId = await createContact()
+  const svg = textBytes('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+
+  for (const [label, type] of [
+    ['image/svg+xml', 'image/svg+xml'],
+    ['a PNG claim', 'image/png'],
+    ['silent', 'application/octet-stream'],
+  ]) {
+    const result = await upload('/files', { bytes: svg, name: 'logo.svg', type, fields: { contactId } })
+    assert.equal(result.status, 400, `${label} should be refused`)
+    assert.equal(result.body.error, 'validation_error')
+    assert.ok(result.body.fields.file)
+  }
+})
+
+test('a hostile filename is sanitised before it is stored or sent back', async () => {
+  const contactId = await createContact()
+  const result = await upload('/files', {
+    bytes: pngBytes(),
+    name: '../../evil/"quoted"\r\nX-Injected: yes.png',
+    type: 'image/png',
+    fields: { contactId },
+  })
+  assert.equal(result.status, 201, JSON.stringify(result.body))
+  track('files', result.body.file.id)
+
+  const stored = result.body.file.name
+  assert.doesNotMatch(stored, /[\\/]/, 'no path separators')
+  assert.doesNotMatch(stored, /["\r\n]/, 'no quotes or newlines to break a header')
+  assert.ok(stored.endsWith('.png'), 'the extension is kept')
+
+  const response = await download(result.body.file.id)
+  const disposition = response.headers.get('content-disposition') ?? ''
+  assert.match(disposition, /^inline;/)
+  assert.doesNotMatch(disposition, /[\r\n]/, 'the header cannot be split')
+})
+
 test('an unsupported type is refused', async () => {
   const contactId = await createContact()
   const result = await upload('/files', {

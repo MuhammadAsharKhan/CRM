@@ -49,10 +49,11 @@ export const securityHeaders: MiddlewareHandler<AppContext> = async (c, next) =>
   // popup; plain `same-origin` severs the opener and the SDK never sees the result.
   headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
   headers.set('Cross-Origin-Resource-Policy', 'same-origin')
-  // Only meaningful over HTTPS; harmless locally and avoids a mixed-signal header.
-  if (new URL(c.req.url).protocol === 'https:') {
-    headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
-  }
+  // Only meaningful over HTTPS. Behind Cloudflare the Worker sees the origin as
+  // http, so `x-forwarded-proto` is the signal; a plain-http local request gets
+  // no HSTS header (browsers ignore it there anyway).
+  const secure = new URL(c.req.url).protocol === 'https:' || c.req.header('x-forwarded-proto')?.split(',')[0]?.trim() === 'https'
+  if (secure) headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
 
   // Asset responses never take pending headers, so the request id is applied to
   // the rebuilt (mutable) response here, where every path passes through.
@@ -65,7 +66,7 @@ export const securityHeaders: MiddlewareHandler<AppContext> = async (c, next) =>
 export type RateBucket = 'mutate' | 'search' | 'overview' | 'upload'
 
 /** Requests allowed per window. Chosen so a person cannot hit them by clicking. */
-const LIMITS: Record<RateBucket, { limit: number; windowMs: number }> = {
+export const LIMITS: Record<RateBucket, { limit: number; windowMs: number }> = {
   mutate: { limit: 300, windowMs: 60_000 },
   search: { limit: 120, windowMs: 60_000 },
   overview: { limit: 60, windowMs: 60_000 },
@@ -112,6 +113,55 @@ export async function consume(c: Context<AppContext>, bucket: RateBucket) {
   }
   return null
 }
+
+/**
+ * The client address for unauthenticated routes. Cloudflare sets
+ * `cf-connecting-ip`; a forwarded header is the fallback (and is all a local
+ * test has). Never treated as an identity, only as a rate-limit key.
+ */
+export function clientIp(request: Request): string {
+  const direct = request.headers.get('cf-connecting-ip')?.trim()
+  if (direct) return direct
+  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+  return forwarded || 'unknown'
+}
+
+/**
+ * Fixed-window limit for a route that has no workspace yet: public form
+ * submissions, and failed sign-in attempts. The key is the IP alone (stored in
+ * the `public` rate bucket namespace), so ten rapid 401s from one address stop
+ * password guessing without touching any tenant's counters.
+ */
+export async function consumeIp(
+  c: Context<AppContext>,
+  scope: string,
+  limit: number,
+  windowMs: number,
+): Promise<Response | null> {
+  const db = c.get('db')
+  if (!db) return null
+  const ip = clientIp(c.req.raw)
+  const nowMs = Date.now()
+  const windowStart = Math.floor(nowMs / windowMs) * windowMs
+  const row = await db
+    .prepare(
+      `INSERT INTO rate_limits (workspace_id, user_id, bucket, window_start, count) VALUES ('public', ?, ?, ?, 1)
+       ON CONFLICT(workspace_id, user_id, bucket, window_start) DO UPDATE SET count = count + 1
+       RETURNING count`,
+    )
+    .bind(`ip:${ip}`, scope, windowStart)
+    .first<{ count: number }>()
+  const count = Number(row?.count ?? 1)
+  const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000))
+  c.header('X-RateLimit-Limit', String(limit))
+  c.header('X-RateLimit-Remaining', String(Math.max(0, limit - count)))
+  if (count <= limit) return null
+  c.header('Retry-After', String(retryAfter))
+  return fail(c, 'rate_limited', `Too many attempts. Try again in ${retryAfter}s.`, 429)
+}
+
+/** 10 failed authentications a minute per IP, then 429 until the window turns. */
+export const AUTH_FAILURE_LIMIT = { limit: 10, windowMs: 60_000 }
 
 /** Picks the bucket for a request and refuses with 429 when it is exhausted. */
 export const rateLimit: MiddlewareHandler<AppContext> = async (c, next) => {

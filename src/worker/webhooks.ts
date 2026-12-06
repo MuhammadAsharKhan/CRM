@@ -42,23 +42,33 @@ export function webhookUrlProblem(raw: string): string | null {
   if (url.username || url.password) return 'Remove the credentials from the URL.'
 
   const host = url.hostname.toLowerCase()
+  // Every IPv6 form (bracketed or not) is refused: ::1 and fc00::/7 can only be
+  // reachable on a private network, and nothing legitimate needs a literal IP.
   if (host.startsWith('[') || host.includes(':')) return 'Use a hostname, not a raw IPv6 address.'
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     return 'That host is not reachable from the public internet.'
   }
   if (!host.includes('.')) return 'Use a public hostname.'
 
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
-  if (v4) {
-    const a = Number(v4[1])
-    const b = Number(v4[2])
+  // Short, hex and octal spellings of an address (127.1, 0x7f.0.0.1, 2130706433)
+  // resolve to loopback without ever looking like a dotted quad. A real hostname
+  // always has at least one label that is not numeric.
+  const numericLabels = host.split('.').every((label) => /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(label))
+  if (numericLabels) {
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+    if (!v4) return 'Use a public hostname, not a numeric address.'
+    const [a, b, c] = [Number(v4[1]), Number(v4[2]), Number(v4[3])]
     const privateRange =
       a === 0 ||
       a === 10 ||
       a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
       a >= 224
     if (privateRange) return 'Private addresses cannot receive webhooks.'
   }
@@ -159,7 +169,10 @@ export async function processWebhookDeliveries(env: Env, at = Date.now()): Promi
   let delivered = 0
   let failed = 0
   for (const row of due.results) {
-    // Claim the attempt first: two cron runs cannot both send it.
+    // Claim the attempt first: two cron runs cannot both send it. The cron is the
+    // one cross-tenant worker: the claim and the result writes below are keyed by
+    // the delivery id selected above, whose workspace was already joined in.
+    // tenant-global: cron delivery status, guarded by id + status + attempts.
     const claim = await db
       .prepare(`UPDATE webhook_deliveries SET attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND attempts = ?`)
       .bind(at, row.id, row.attempts)
@@ -171,15 +184,18 @@ export async function processWebhookDeliveries(env: Env, at = Date.now()): Promi
 
     if (!error) {
       delivered++
+      // tenant-global: status write for the delivery claimed above.
       await db.prepare(`UPDATE webhook_deliveries SET status = 'delivered', last_error = NULL, updated_at = ? WHERE id = ?`).bind(at, row.id).run()
       continue
     }
 
     if (attempt >= MAX_ATTEMPTS) {
       failed++
+      // tenant-global: final failure write for the claimed delivery.
       await db.prepare(`UPDATE webhook_deliveries SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?`).bind(error, at, row.id).run()
     } else {
       const delay = RETRY_DELAYS[attempt - 1] ?? RETRY_DELAYS[RETRY_DELAYS.length - 1]
+      // tenant-global: retry schedule for the claimed delivery.
       await db
         .prepare(`UPDATE webhook_deliveries SET next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?`)
         .bind(at + delay, error, at, row.id)

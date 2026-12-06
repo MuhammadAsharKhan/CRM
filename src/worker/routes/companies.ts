@@ -25,7 +25,7 @@ companies.get('/', async (c) => {
   const workspaceId = c.get('workspace').id
   const paging = readPaging(params)
   const like = `%${q.replace(/[%_]/g, '')}%`
-  const where = `co.workspace_id = ?${q ? ' AND (co.name LIKE ? OR co.domain LIKE ? OR co.industry LIKE ?)' : ''}`
+  const searchSql = q ? ' AND (co.name LIKE ? OR co.domain LIKE ? OR co.industry LIKE ?)' : ''
   const binds: unknown[] = q ? [workspaceId, like, like, like] : [workspaceId]
   const assignee = assigneeFilter(params.get('assignee'), c.get('identity').userId, 'co.assignee_id')
   const assigneeSql = assignee ? ` AND ${assignee.sql}` : ''
@@ -38,9 +38,11 @@ companies.get('/', async (c) => {
   for (const predicate of customPredicates) binds.push(predicate.bind)
   const [rows, count] = await db.batch([
     db
-      .prepare(`${COMPANY_SELECT} WHERE ${where}${assigneeSql}${customSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .prepare(`${COMPANY_SELECT} WHERE co.workspace_id = ?${searchSql}${assigneeSql}${customSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
       .bind(...binds, paging.pageSize, paging.offset),
-    db.prepare(`SELECT COUNT(*) AS n FROM companies co WHERE ${where}${assigneeSql}${customSql}`).bind(...binds),
+    db
+      .prepare(`SELECT COUNT(*) AS n FROM companies co WHERE co.workspace_id = ?${searchSql}${assigneeSql}${customSql}`)
+      .bind(...binds),
   ])
   const total = Number((count.results[0] as { n: number }).n)
   return privateJson(c, {

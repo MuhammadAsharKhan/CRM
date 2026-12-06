@@ -26,9 +26,10 @@ The schema comes from `migrations/*.sql`; the Worker never creates tables. If th
 database is behind the code, the app answers `503 migration_required` and tells
 you to run `npm run migrate`.
 
-Every request is handled as the workspace owner, so the app opens straight into
-the seeded sample workspace. Settings can rename it, restore the sample data or
-clear it.
+Each signed-in person gets their own workspace (owner role) on first sign-in,
+seeded with sample data; Settings can rename it, restore the sample data or clear
+it. Inviting a teammate adds them with the role you choose (admin, member or
+viewer), and the Worker enforces that role on every route.
 
 ## Free plan
 
@@ -58,6 +59,26 @@ The deployment also watches its own platform budget. Once a day's traffic passes
 90k requests, 90k D1 writes or the AI-Call estimate for 9.5k Neurons, expensive
 work (AI drafts, imports, email sending) answers `503 service_busy` with a
 `Retry-After` until the reset, while normal reads and writes keep working.
+
+## Secrets
+
+Nothing secret is committed. The Firebase web config in `.env` is public by
+design (it identifies the project, it does not authorise anything); the values
+below are the ones that are secret and live only in the deployment:
+
+| Name | Required for | Where it goes |
+| --- | --- | --- |
+| `BREVO_API_KEY` | Sending email through Brevo (free tier) | `wrangler secret put BREVO_API_KEY` |
+| `RESEND_API_KEY` | Sending email through Resend (alternative to Brevo) | `wrangler secret put RESEND_API_KEY` |
+| `ERROR_REPORT_WEBHOOK` | Forwarding error reports to an external sink | `wrangler secret put ERROR_REPORT_WEBHOOK` |
+| `INSTANCE_ID` | Optional fixed name for this deployment in logs and `/api/health` | `wrangler secret put INSTANCE_ID` |
+
+Without either email key, mail is drafted and never sent (the UI says so).
+Bindings are not secrets and are declared in `wrangler.jsonc`: `DB` (D1),
+`FILES` (R2), `FIREBASE_PUBLIC_JWK_CACHE_KV` (KV) and `AI` (Workers AI).
+`FIREBASE_PROJECT_ID` and `EMAIL_FROM` are plain variables, not secrets.
+Per-webhook signing secrets are generated per row and live in D1; only their
+value at creation time is shown once.
 
 ## Deploy
 
@@ -95,6 +116,12 @@ Bearer <id token>`) and scopes queries by the `workspace_id` resolved from that
 user's membership. Mutations must also be same-origin. Files are addressed by
 database row, never by R2 key, so a leaked key is not enough to read an object.
 Personalised responses are `Cache-Control: private, no-store`.
+
+`scripts/check-tenant-sql.mjs` (run first by `npm test`) fails the build when a
+statement touching a workspace-owned table does not filter `workspace_id`, unless
+the line above it carries a `// tenant-global:` note explaining which unguessable
+secret reaches the row instead. `tests/isolation.test.mjs` creates every entity in
+one workspace and proves another workspace gets `404` for GET, PATCH and DELETE.
 
 Access is granted either by owning a workspace (provisioned on first sign-in,
 then named during onboarding) or by accepting an invitation from an

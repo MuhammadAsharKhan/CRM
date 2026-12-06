@@ -20,8 +20,8 @@ import type { LeadForm, LeadFormField } from '../../shared/types'
  */
 
 const FIELD_LIMIT = 10
-/** Ten submissions a minute per address is generous for a human, useless for a bot. */
-const RATE_LIMIT = 10
+/** Twenty submissions a minute per address is generous for a human, useless for a bot. */
+const RATE_LIMIT = 20
 const RATE_WINDOW_MS = 60_000
 
 interface FormRow {
@@ -102,6 +102,7 @@ function page(title: string, body: string): Response {
 }
 
 async function formBySlug(db: D1Database, slug: string): Promise<FormRow | null> {
+  // tenant-global: the slug is the public capability; the workspace comes from the row, never from the client.
   return db.prepare(`SELECT ${FORM_COLUMNS} FROM lead_forms WHERE slug = ?`).bind(slug).first<FormRow>()
 }
 
@@ -195,7 +196,8 @@ publicForms.post('/:slug', async (c) => {
 
   const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
   if (await limited(db, row.workspace_id, ip)) {
-    c.header('Retry-After', '60')
+    const retryAfter = Math.max(1, Math.ceil((Math.floor(Date.now() / RATE_WINDOW_MS) * RATE_WINDOW_MS + RATE_WINDOW_MS - Date.now()) / 1000))
+    c.header('Retry-After', String(retryAfter))
     return fail(c, 'rate_limited', 'Too many submissions. Try again in a minute.', 429)
   }
 
@@ -325,6 +327,8 @@ leadForms.post('/', async (c) => {
   const db = c.get('db')
   const workspaceId = c.get('workspace').id
 
+  // tenant-global: slugs are globally unique addresses (/f/<slug>), so the clash
+  // check must look across workspaces; the row written below is the caller's own.
   const clash = await db.prepare(`SELECT 1 AS ok FROM lead_forms WHERE slug = ?`).bind(input.slug).first<{ ok: number }>()
   if (clash) return fail(c, 'validation_error', 'That form address is taken.', 400, { slug: 'Already used.' })
 
@@ -373,6 +377,7 @@ leadForms.patch('/:id', async (c) => {
   if (!existing) return fail(c, 'not_found', 'That form does not exist.', 404)
 
   if (input.slug && input.slug !== existing.slug) {
+    // tenant-global: same global-uniqueness rule as create; only the slug is read.
     const clash = await db.prepare(`SELECT 1 AS ok FROM lead_forms WHERE slug = ?`).bind(input.slug).first<{ ok: number }>()
     if (clash) return fail(c, 'validation_error', 'That form address is taken.', 400, { slug: 'Already used.' })
   }

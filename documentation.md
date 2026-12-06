@@ -50,7 +50,7 @@ A single-workspace CRM that runs as one Cloudflare Worker: a React SPA served as
 | Object storage | Cloudflare R2, binding `FILES` |
 | Auth | None — a single local workspace owner plus a same-origin guard |
 | Language | TypeScript, strict mode, `noUnusedLocals`/`noUnusedParameters` |
-| Tests | `bun:test` against the request guard (`tests/auth.test.ts`) |
+| Tests | `node:test` against a real Worker: `node scripts/test.mjs` (tenant-SQL lint, migrate, dev server, 241 tests) |
 | Hosting | Cloudflare Workers + static assets (`wrangler deploy`); `deploy.json` is an optional prebuilt upload manifest |
 
 ---
@@ -85,7 +85,7 @@ Every `/api/*` request must carry a Firebase ID token (`Authorization: Bearer <i
 | `test` | `node scripts/test.mjs` — migrate, start Vite on `127.0.0.1:5299`, run `node --test` serially |
 | `seed` | `node scripts/seed-demo.mjs` — idempotently creates the two populated demo workspaces (`Acme Robotics`, `Northwind Studio`) in local D1 |
 
-> `tests/auth.test.ts` imports from `bun:test`, so the test script needs Bun. Typecheck and build run fine on Node.
+> The suite is plain `node:test` (`scripts/test.mjs` starts the Worker and runs every `tests/*.test.mjs` serially); Bun is not required.
 
 ---
 
@@ -296,6 +296,8 @@ Identity comes from one provider (`src/worker/identity.ts`); the workspace comes
 | `GET` | `/api/me` | `{ user, workspace: { id, name, role, seededAt, timezone, onboarded, demoMode }, capabilities }`; the workspace already exists by the time this runs |
 | `POST` | `/api/workspace/provision` | Onboarding: `{ name, timezone?, sampleData?, invites?: [{ email, role }] }`. Renames the resolved workspace, clears it when `sampleData: false` (seeds it when it was never seeded), sets `onboarded_at` and issues the invitations in one call. Owner/admin only |
 | `GET` | `/api/members` | Active members `{ id, name, role, isYou, email? }` — powers assignee pickers and attribution; `email` only for owner/admin |
+| `PATCH` | `/api/members/:id` | `{ role }` — owner/admin only. An admin cannot touch or mint an owner, nobody raises their own role, and demoting the last owner is `409 last_owner` |
+| `DELETE` | `/api/members/:id` | Deactivates the membership (records stay); the next request from that person is `403 access_revoked`. Admins cannot remove an owner; the last owner cannot be removed |
 | `PATCH` | `/api/workspace` | `{ name, timezone? }` (name ≤ 60 chars, timezone must be IANA) |
 | `POST` | `/api/workspace/reset` | Clears then re-seeds sample data |
 | `DELETE` | `/api/workspace/data` | Deletes every record in the workspace |
@@ -380,7 +382,7 @@ Every failure returns one envelope, never cached:
 | `404` | `not_found` | Record not found (or not owned by this workspace) |
 | `409` | `stale_write`, `neighbour_moved`, `invalid_neighbour`, `idempotency_conflict`, `conflict`, `pipeline_default`, `pipeline_in_use`, `stage_in_use` | Concurrent edit lost the race; the body carries the current record where useful. The last three refuse deleting the default pipeline, a pipeline that still holds deals, or a stage that still holds deals |
 | `402` | `plan_limit` | Free-plan capacity reached (records, members, storage, webhooks); body carries `metric`, `limit`, `used`, `resetsAt` |
-| `429` | `rate_limited`, `plan_limit` | Too many requests (per action, or 10/min per IP on a public lead form), or a daily free-plan allowance (AI drafts, emails) is spent; `Retry-After` and `X-RateLimit-*`/`resetsAt` are set |
+| `429` | `rate_limited`, `plan_limit` | Too many requests (per action; 20/min per IP on a public lead form; 10 failed sign-ins/min per IP), or a daily free-plan allowance (AI drafts, emails) is spent; `Retry-After` and `X-RateLimit-*`/`resetsAt` are set |
 | `413` | `payload_too_large` | Upload over the size limit |
 | `500` | `internal_error` | Generic message only — no SQL, stack traces or record data |
 | `503` | `database_missing`, `storage_missing`, `migration_required`, `service_busy`, `ai_unavailable` | Setup/migration problem; the deployment paused expensive work for the day (`Retry-After` set); or Workers AI is not configured |
@@ -415,7 +417,8 @@ Rules enforced in code:
 - **Webhooks.** The URL guard is lexical (https only, public hostname, no credentials, private/loopback/link-local/metadata ranges). Deliveries are signed with HMAC-SHA256 over the exact body with a per-webhook secret shown once, and the queue is claim-guarded so a retried cron run cannot double-send.
 - **Audit and AI.** The audit log is owner/admin only (`manage_audit`), scoped to the resolved workspace. AI prompts are built from the caller's record and its own activities (workspace-filtered); the daily counter is a guarded upsert, so two concurrent requests cannot exceed the cap.
 - **Automation.** Templates, cadences and notifications are scoped like every other table: the cron jobs select `workspace_id` from the row they act on and write with it, and the per-record endpoints resolve the record inside the caller's workspace first. Template/sequence edits require `manage_settings`; previewing and sending need only membership. Brevo/Resend keys are Worker secrets read from `env`, never sent to the browser or logged. Mention parsing only notifies users who are active members of the same workspace.
-- **Rate limiting.** D1 fixed-window counters (`rate_limits`): mutate 300/min, search 120/min, `/api/overview` 60/min, uploads 30/min. Over the limit → `429 rate_limited` with `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`.
+- **Rate limiting.** D1 fixed-window counters (`rate_limits`) with whole-minute windows: mutate 300/min, search 120/min, `/api/overview` 60/min, uploads 30/min, all keyed by workspace + user; public lead forms 20/min and failed sign-ins 10/min, keyed by client IP under the `public` namespace. Over the limit → `429 rate_limited` with `Retry-After`, `X-RateLimit-Limit/Remaining/Reset`.
+- **Tenant SQL lint.** `scripts/check-tenant-sql.mjs` walks every SQL literal in `src/worker` and fails if a statement touching a workspace-owned table does not filter `workspace_id`; the only exceptions are lines annotated `// tenant-global:` with the unguessable secret that reaches the row (`lead_forms.slug`, the cron's delivery id). It runs first in `npm test`, so a query that forgets the predicate cannot merge.
 - **Uploads.** The stored MIME is sniffed from the bytes (PNG/JPEG/GIF/WebP/PDF/ZIP/text/CSV); a declared image whose bytes are not an image is refused; only raster images render `inline`, everything else is `attachment`; keys are server-generated `<owner>/<uuid>`. Malware is not scanned — decision and residual risk in `docs/decisions.md` (D-009) and `docs/threat-model.md`.
 - **Error handling.** `app.onError` logs and returns `{ error: 'internal_error', message: 'Something went wrong.' }`; no stack traces or SQL reach the client.
 - **Vulnerability scan.** `npm run audit` queries OSV for every installed version and fails on HIGH/CRITICAL; `.github/workflows/security.yml` runs typecheck, build and the scan on push/PR.
@@ -500,7 +503,7 @@ npm run test:unit # migrations only, no server
 | `tests/auth.test.mjs` | one owner per workspace, `private, no-store`, same-origin mutations (`403` for missing/foreign/`null` origin), public health, `404 not_found`, security headers, no CORS grant |
 | `tests/crud.test.mjs` | create → read → list → update → delete for companies, contacts, deals, tasks and activities; idempotent deletes |
 | `tests/relationships.test.mjs` | contact delete unlinks deals/tasks; company delete unlinks contacts/deals; task survives a deal delete |
-| `tests/uploads.test.mjs` | magic-byte typing, mislabelled image refusal, attachment disposition, 10 MB cap, avatar replacement, delete |
+| `tests/uploads.test.mjs` | magic-byte typing, mislabelled image refusal, SVG refused under every label, hostile filename sanitised (no separators, quotes or newlines in the header), attachment disposition, 10 MB cap, avatar replacement, delete |
 | `tests/validation.test.mjs` | required fields, length caps, email/enum/date parsing, number bounds, mass-assignment, idempotency replay |
 | `tests/pagination.test.mjs` | window + total, `pageSize` cap, negative page, empty page, sorting, filters, board slices, cursors |
 | `tests/ordering.test.mjs` | server-owned positions, stale `409`, invalid neighbour, cross-stage moves, concurrent moves, gap rebalancing |
@@ -516,17 +519,21 @@ npm run test:unit # migrations only, no server
 | `tests/tenancy.test.mjs` | provisioning creates user + workspace + owner membership, the seed path leaves no row unowned, provisioning is idempotent, upgraded workspaces are adopted without reseeding, deactivated users are refused |
 | `tests/request.test.mjs` | the API client's 401 rule: refresh once and retry with the new token, a second 401 ends the session, no retry without a refreshed token, error codes/fields surfaced, 204 handled |
 | `tests/workspace.test.mjs` | `/me` reports the resolved workspace and role; `X-Workspace-Id` and query hints cannot change scope |
-| `tests/permissions.test.mjs` | the full 4 × 10 role/action matrix, ownership rules, `uploaded_by`/`actor_id` ownership, `assigned` visibility |
+| `tests/permissions.test.mjs` | the full 4 × 10 role/action matrix, ownership rules, `uploaded_by`/`actor_id` ownership, `assigned` visibility; then route-level: viewer reads everything and writes nothing (14 write routes), member cannot edit/delete another person’s record, admin cannot touch or mint an owner, last owner gets `409 last_owner`, member/viewer cannot manage members or read the audit log, unauthenticated write is 401 |
+| `tests/isolation.test.mjs` | every entity (contact, company, deal, task, activity, file, custom field, pipeline, sequence, goal, webhook, share link, notification, audit row) created in workspace A then probed from workspace B: GET/PATCH/DELETE → 404, rows survive; foreign ids as list filters return nothing; cross-workspace links/uploads/enrolments refused; the demo is its own tenant and read-only |
+| `tests/auth-edge-cases.test.mjs` | missing/malformed/expired/foreign-project tokens → 401, profile sync, deactivated user and removed membership → 403 `access_revoked` with no replacement workspace, ten failed sign-ins → 401 then 429 with `Retry-After`, another IP unaffected |
+| `tests/security-headers.test.mjs` | CSP/nosniff/frame-ancestors/referrer-policy/CORP on success, 400/401/404, downloads, assets and HTML; only a public form is embeddable; HSTS on `x-forwarded-proto: https`; 300/120/60/30 and 20/min limits enforced with `Retry-After`, counters workspace-scoped on minute-aligned windows |
+| `tests/redaction.test.mjs` | emails, bearer/basic credentials, `password=`/`token:`/`api_key=`/`idempotency-key:`, 64+ char blobs, credential-named log fields, and the 500-character cap |
 | `tests/ownership.test.mjs` | the real Worker run in-process (bundled + SQLite shim): one of every record type lands with a workspace and attribution, member deletes only own/assigned, viewer read-only, owner-only destructive actions |
 | `tests/custom-fields.test.mjs` | definitions are owner/admin only and unique per entity; values validate against type/options/required; unknown keys are refused; `cf.<key>` list filters; another workspace neither sees the definition nor may use the key |
 | `tests/pipelines.test.mjs` | the seeded default pipeline; a second pipeline with its own stages; deals isolated per pipeline and refused an unknown stage; weighted forecast follows stage probability; default/used pipelines and in-use stages refuse deletion; cross-workspace isolation; owner/admin only |
-| `tests/forms.test.mjs` | form creation with a slug and default fields, the embeddable `/f/:slug` page; a public submission creates a contact, a deal and a submission row; honeypot writes nothing; missing fields 400; 10/min per IP → 429; inactive form 404; cross-workspace isolation; unique slug |
+| `tests/forms.test.mjs` | form creation with a slug and default fields, the embeddable `/f/:slug` page; a public submission creates a contact, a deal and a submission row; honeypot writes nothing; missing fields 400; 20/min per IP → 429; inactive form 404; cross-workspace isolation; unique slug |
 | `tests/import-export.test.mjs` | preview reads the header, guesses the mapping and shows ten rows without writing; a 100-row commit; invalid rows skipped with row numbers; empty/headerless CSV rejected; export contains only the caller's rows; viewer refused |
 | `tests/merge.test.mjs` | email and name clusters, a non-duplicate stays out; merge moves deals/activities/tasks/files, fills blanks, keeps primary values, deletes secondaries and clears the cluster; company merge moves contacts; invalid and cross-workspace merges refused; members may only merge records they created |
 | `tests/forecast.test.mjs` | the weighted forecast reconciles with the deal list (value × stage probability), committed is won value in the window, buckets sum to the total; goals carry an actual, retarget instead of duplicating, and are settings-level/tenant-scoped |
 | `tests/audit.test.mjs` | create/update/delete each write a row with actor and target, a member change is logged, actor/action filters, member and viewer refused, tenant isolation |
 | `tests/share-links.test.mjs` | a deal link returns a redacted payload (no email, phone or internal note), the standalone HTML page renders, revoked and expired links 404, company links list names only, bad tokens/foreign records refused, tokens are never listed |
-| `tests/webhooks.test.mjs` | non-https, private, loopback, metadata and credential-bearing URLs refused; a signature verifies as HMAC-SHA256 of the body; retries back off and stop after four attempts; the test ping is delivered; owner/admin and tenant scoping |
+| `tests/webhooks.test.mjs` | non-https, private, loopback, CGNAT, benchmark, short/hex/octal address forms, IPv6 (`::1`, `fc00::/7`), `.internal` metadata hostnames and credential-bearing URLs refused; a signature verifies as HMAC-SHA256 of the body; retries back off and stop after four attempts; the test ping is delivered; owner/admin and tenant scoping |
 | `tests/ai.test.mjs` | no binding → 503 and `ai.available: false`; with a binding the draft returns text, only the caller's record is in the prompt, bad input/unknown records spend nothing, and the daily cap returns 429 `plan_limit` without exceeding 50 |
 | `tests/limits.test.mjs` | the 10,001st record, 6th member, 6th webhook and a >2,000-row import are refused with `plan_limit` and the used/limit numbers; a refused invitation accept stays pending; the AI cap answers 429; the degraded flag turns AI into `503 service_busy` with `Retry-After` while `GET /contacts` still works; `/usage` reports the meters and a second workspace has its own |
 | `tests/automation.test.mjs` | template rendering and HTML escaping, `mailto` fallback without a key, settings-only template/sequence CRUD; a cadence runs a task step and an email step, advances, completes, and a re-run of the same cron is a no-op; a reply or a closed deal stops the enrollment; the rotting job flags + notifies once, the filter and reset work; an `@mention` produces a notification visible in the next poll and can be marked read; cross-workspace isolation; an unknown cron string does nothing |

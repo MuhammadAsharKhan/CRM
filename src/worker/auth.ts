@@ -3,6 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono'
 import type { AppContext } from './env'
 import { AuthNotConfiguredError, InvalidTokenError, verifyFirebaseToken } from './firebase'
 import { fail } from './http'
+import { AUTH_FAILURE_LIMIT, consumeIp } from './security'
 import { AccessRevokedError, resolveWorkspace } from './tenancy'
 
 /** True when the Origin header matches the request's own origin. */
@@ -24,6 +25,17 @@ async function discardBody(c: Context<AppContext>): Promise<void> {
   } catch {
     /* an unreadable body does not change the refusal */
   }
+}
+
+/**
+ * Every rejected sign-in is counted against the client address: ten failures a
+ * minute, then 429. The counter is IP-keyed (no workspace exists yet), so a
+ * guessing loop is throttled before it can touch a tenant's rows.
+ */
+async function refuseSignIn(c: Context<AppContext>, code: 'unauthenticated' | 'auth_not_configured', message: string) {
+  const limited = await consumeIp(c, 'auth_failure', AUTH_FAILURE_LIMIT.limit, AUTH_FAILURE_LIMIT.windowMs)
+  if (limited) return limited
+  return fail(c, code, message, 401)
 }
 
 /**
@@ -49,16 +61,16 @@ export const requireAuth: MiddlewareHandler<AppContext> = async (c, next) => {
   } catch (error) {
     if (isMutation) await discardBody(c)
     if (error instanceof AuthNotConfiguredError) {
-      return fail(c, 'auth_not_configured', error.message, 401)
+      return refuseSignIn(c, 'auth_not_configured', error.message)
     }
     if (error instanceof InvalidTokenError) {
-      return fail(c, 'unauthenticated', `Sign in to continue. ${error.message}`, 401)
+      return refuseSignIn(c, 'unauthenticated', `Sign in to continue. ${error.message}`)
     }
     throw error
   }
   if (!identity) {
     if (isMutation) await discardBody(c)
-    return fail(c, 'unauthenticated', 'Sign in to continue.', 401)
+    return refuseSignIn(c, 'unauthenticated', 'Sign in to continue.')
   }
 
   c.set('identity', identity)

@@ -175,6 +175,13 @@ export async function resolveWorkspace(db: D1Database, identity: Identity): Prom
       demoMode: Number(row.demo_mode) === 1,
     }
   }
+
+  // Someone who was removed from the workspace they used still has membership
+  // rows, just none active. Provisioning a fresh workspace for them here would
+  // turn a revocation into a silent redirect, so the request is refused instead.
+  const revoked = await db.prepare(`SELECT 1 AS ok FROM memberships WHERE user_id = ? LIMIT 1`).bind(identity.userId).first<{ ok: number }>()
+  if (revoked) throw new AccessRevokedError()
+
   return provisionWorkspace(db, identity)
 }
 

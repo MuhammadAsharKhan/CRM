@@ -70,7 +70,12 @@ export async function defaultPipelineId(db: D1Database, workspaceId: string): Pr
     .bind(workspaceId)
     .first<{ id: string }>()
   if (row) {
-    const stages = await db.prepare(`SELECT COUNT(*) AS n FROM pipeline_stages WHERE pipeline_id = ?`).bind(row.id).first<{ n: number }>()
+    const stages = await db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM pipeline_stages ps JOIN pipelines p ON p.id = ps.pipeline_id AND p.workspace_id = ps.workspace_id WHERE ps.pipeline_id = ?`,
+      )
+      .bind(row.id)
+      .first<{ n: number }>()
     if (Number(stages?.n ?? 0) > 0) return row.id
   }
   return ensureDefaultPipeline(db, workspaceId)
@@ -78,7 +83,11 @@ export async function defaultPipelineId(db: D1Database, workspaceId: string): Pr
 
 export async function stagesFor(db: D1Database, pipelineId: string): Promise<PipelineStage[]> {
   const rows = await db
-    .prepare(`SELECT id, pipeline_id, key, label, probability, position, color FROM pipeline_stages WHERE pipeline_id = ? ORDER BY position ASC`)
+    .prepare(
+      `SELECT ps.id, ps.pipeline_id, ps.key, ps.label, ps.probability, ps.position, ps.color
+       FROM pipeline_stages ps JOIN pipelines p ON p.id = ps.pipeline_id AND p.workspace_id = ps.workspace_id
+       WHERE ps.pipeline_id = ? ORDER BY ps.position ASC`,
+    )
     .bind(pipelineId)
     .all<StageRow>()
   return rows.results.map(mapStage)

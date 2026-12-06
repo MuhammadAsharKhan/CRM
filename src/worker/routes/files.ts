@@ -23,6 +23,22 @@ function requireBucket(bucket: R2Bucket | undefined) {
   return bucket
 }
 
+/**
+ * A display name that is safe to store, log and put in a Content-Disposition
+ * header: no path separators, control characters or header-breaking bytes. The
+ * original name is not preserved anywhere else, so this is the only version.
+ */
+export function safeFileName(name: string): string {
+  const cleaned = name
+    .replace(/[\\/:*?"<>|]/g, '_')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+  return (cleaned || 'file').slice(0, 200)
+}
+
 /** The 500 MB refusal, worded once for both upload paths. */
 function storageLimit(c: Context<AppContext>, used: number) {
   return planLimit(c, {
@@ -76,6 +92,7 @@ files.post('/', async (c) => {
   if (used + file.size > FREE_LIMITS.storageBytes) return storageLimit(c, used)
 
   const fileId = id()
+  const storedName = safeFileName(file.name)
   const key = `${workspaceId}/${fileId}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
   const t = now()
@@ -85,13 +102,13 @@ files.post('/', async (c) => {
         `INSERT INTO files (id, workspace_id, key, name, size, mime, contact_id, deal_id, company_id, uploaded_by, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(fileId, workspaceId, key, file.name.slice(0, 200), file.size, mime, contactId, dealId, companyId, userId, t),
+      .bind(fileId, workspaceId, key, storedName, file.size, mime, contactId, dealId, companyId, userId, t),
     db
       .prepare(
         `INSERT INTO activities (id, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
          VALUES (?, ?, 'file', ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(id(), workspaceId, `Attached ${file.name.slice(0, 200)}`, contactId, dealId, companyId, userId, t),
+      .bind(id(), workspaceId, `Attached ${storedName}`, contactId, dealId, companyId, userId, t),
   ])
   await bumpUsage(db, workspaceId, { r2_bytes: file.size })
   const row = await db.prepare(`SELECT * FROM files WHERE workspace_id = ? AND id = ?`).bind(workspaceId, fileId).first()

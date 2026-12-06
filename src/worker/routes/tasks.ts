@@ -23,7 +23,7 @@ tasks.get('/', async (c) => {
   const contactId = params.get('contactId')
   const dealId = params.get('dealId')
 
-  const where = ['t.workspace_id = ?']
+  const where: string[] = []
   const binds: unknown[] = [workspaceId]
   if (status === 'open') where.push('t.done_at IS NULL')
   if (status === 'done') where.push('t.done_at IS NOT NULL')
@@ -44,16 +44,18 @@ tasks.get('/', async (c) => {
     where.push(assignee.sql)
     if (assignee.bind) binds.push(assignee.bind)
   }
-  const clause = where.join(' AND ')
+  // The workspace predicate lives in the SQL text, not in a list the compiler
+  // cannot see: scripts/check-tenant-sql.mjs verifies every such statement.
+  const clause = where.length ? ` AND ${where.join(' AND ')}` : ''
 
   const [rows, count] = await db.batch([
     db
       .prepare(
-        `${TASK_SELECT} WHERE ${clause}
+        `${TASK_SELECT} WHERE t.workspace_id = ?${clause}
          ORDER BY t.done_at IS NOT NULL, t.due_at IS NULL, t.due_at ASC, t.created_at DESC LIMIT ? OFFSET ?`,
       )
       .bind(...binds, paging.pageSize, paging.offset),
-    db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE ${clause}`).bind(...binds),
+    db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.workspace_id = ?${clause}`).bind(...binds),
   ])
   const total = Number((count.results[0] as { n: number }).n)
   return privateJson(c, {

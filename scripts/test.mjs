@@ -26,6 +26,14 @@ function run(command, args, env = {}) {
   return spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } })
 }
 
+// Tenant scoping is a lint, not a test: it must fail before any test runs.
+console.log('▶ checking every tenant-owned SQL statement filters workspace_id')
+const tenantSql = run(process.execPath, ['scripts/check-tenant-sql.mjs'])
+if (tenantSql.status !== 0) {
+  console.error('✖ a statement touching workspace-owned rows is not workspace-scoped')
+  process.exit(tenantSql.status ?? 1)
+}
+
 console.log('▶ applying migrations to the local database')
 const migrate = run(process.execPath, ['scripts/migrate.mjs'])
 if (migrate.status !== 0) {
