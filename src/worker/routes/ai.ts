@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 
-import { AI_DAILY_CAP, AI_MODEL, buildDraftMessages, consumeAiCall, runAiDraft, type DraftActivity } from '../ai'
+import { AI_DAILY_CAP, AI_MODEL, buildDraftMessages, consumeAiCall, refundAiCall, runAiDraft, type DraftActivity } from '../ai'
 import { privateJson } from '../auth'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
@@ -80,7 +80,8 @@ ai.post('/draft', async (c) => {
     .bind(workspaceId, recordId)
     .all<{ kind: string; body: string; created_at: number }>()
 
-  // Spend a call only once the record exists, but before the model runs.
+  // Claim a call only once the record exists, but before the model runs, so two
+  // concurrent drafts cannot both take the last one. A failure refunds it below.
   const allowance = await consumeAiCall(db, workspaceId)
   if (!allowance) {
     return planLimit(c, {
@@ -100,6 +101,10 @@ ai.post('/draft', async (c) => {
     await bumpUsage(db, workspaceId, { ai_calls: 1 })
     return privateJson(c, { text, remaining: allowance.remaining })
   } catch (error) {
+    // A provider failure must not cost the workspace one of its 50 daily drafts:
+    // the claimed call goes back. The refund is best-effort so a D1 hiccup cannot
+    // turn the clean 503 below into a 500.
+    await refundAiCall(db, workspaceId, allowance.day).catch(() => undefined)
     // The caller gets one stable 503: a retired model id, an exhausted Neuron
     // allowance and a capacity blip are all "try later" to them. The reason goes
     // to Workers Logs so the operator can tell those apart — the prompt and the

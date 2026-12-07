@@ -75,12 +75,32 @@ describe('ai drafting', async () => {
     assert.equal(response.body.text, 'Quick check-in on the renewal.', 'the newer reply shape is trimmed, not dropped')
   })
 
+    const spentToday = () => h.one('SELECT COALESCE(MAX(count), 0) AS n FROM ai_usage WHERE workspace_id = ? AND day = ?', workspaceId, day).n
+
   test('a failing model answers 503 instead of inventing a draft', async () => {
     h.env.AI = { run: async () => { throw new Error('410 5028: model deprecated') } }
+
     const response = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
     assert.equal(response.status, 503)
     assert.equal(response.body.error, 'ai_unavailable')
     assert.equal(response.body.text, undefined)
+  })
+
+  test('a provider error refunds the call it claimed', async () => {
+    const before = spentToday()
+    h.env.AI = { run: async () => { throw new Error('3040: out of capacity') } }
+
+    const failed = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
+    assert.equal(failed.status, 503)
+    assert.equal(spentToday(), before, 'a provider error costs no quota')
+
+    // The refund is real, not just an unspent counter: the next draft reports the
+    // allowance it would have had without the failure.
+    h.env.AI = { run: async () => ({ response: 'Back on track.' }) }
+    const recovered = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
+    assert.equal(recovered.status, 200)
+    assert.equal(recovered.body.remaining, 50 - before - 1)
+    assert.equal(spentToday(), before + 1)
   })
 
   test('bad input and unknown records are refused before a call is spent', async () => {

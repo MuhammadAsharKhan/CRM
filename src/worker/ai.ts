@@ -24,7 +24,7 @@ export const AI_MODEL = '@cf/google/gemma-4-26b-a4b-it'
  * Takes one call from the workspace's daily allowance. Returns null when the
  * cap is already spent; the UPDATE is guarded, so the count never exceeds it.
  */
-export async function consumeAiCall(db: D1Database, workspaceId: string): Promise<{ remaining: number } | null> {
+export async function consumeAiCall(db: D1Database, workspaceId: string): Promise<{ remaining: number; day: string } | null> {
   const day = utcDay()
   const claimed = await db
     .prepare(
@@ -36,7 +36,18 @@ export async function consumeAiCall(db: D1Database, workspaceId: string): Promis
   if (!claimed.meta.changes) return null
 
   const row = await db.prepare(`SELECT count FROM ai_usage WHERE workspace_id = ? AND day = ?`).bind(workspaceId, day).first<{ count: number }>()
-  return { remaining: Math.max(0, AI_DAILY_CAP - Number(row?.count ?? AI_DAILY_CAP)) }
+  return { remaining: Math.max(0, AI_DAILY_CAP - Number(row?.count ?? AI_DAILY_CAP)), day }
+}
+
+/**
+ * Hands a claimed call back when the provider fails, so an outage or a retired
+ * model never costs a workspace one of its daily drafts. The day is the one the
+ * claim landed in, so a draft that spans midnight still refunds its own window;
+ * the `count > 0` guard means a duplicate refund can never drive the counter
+ * negative (and a cap already spent by other requests is left untouched).
+ */
+export async function refundAiCall(db: D1Database, workspaceId: string, day: string): Promise<void> {
+  await db.prepare(`UPDATE ai_usage SET count = count - 1 WHERE workspace_id = ? AND day = ? AND count > 0`).bind(workspaceId, day).run()
 }
 
 export interface DraftActivity {
