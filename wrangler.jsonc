@@ -30,7 +30,7 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }],
   "vars": {
     // The Firebase project every ID token must belong to (`npx firebase projects:list`).
-    "FIREBASE_PROJECT_ID": "hackathon-92d97",
+    "FIREBASE_PROJECT_ID": "crm-portfolio-ashar",
     // The only source of the platform operator role. Bootstrapping matches these
     // addresses to existing users; no API can grant the role. See docs/PLATFORM.md.
     // Put your own address here before deploying, or /platform has no operator.
