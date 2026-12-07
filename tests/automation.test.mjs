@@ -248,6 +248,32 @@ describe('automation', async () => {
     assert.ok(timeline.body.items.some((item) => item.id === posted.body.activity.id), 'the activity is still there')
   })
 
+  test('a provider failure refunds the email it claimed', async () => {
+    const spent = () =>
+      h.one(`SELECT count FROM usage_counters WHERE workspace_id = ? AND period = ? AND metric = 'emails'`, workspaceId, new Date().toISOString().slice(0, 10))
+        ?.count ?? 0
+    const before = spent()
+    const realFetch = globalThis.fetch
+    h.env.BREVO_API_KEY = 'test-key'
+    try {
+      globalThis.fetch = async () => new Response('nope', { status: 502 })
+      const failed = await h.request(`/email-templates/${template.id}/send`, { method: 'POST', json: { contactId: contact.id } })
+      assert.equal(failed.status, 200)
+      assert.equal(failed.body.sent, false)
+      assert.equal(spent(), before, 'a provider error costs no quota')
+
+      // The refund is real: the next delivered email still has its own unit.
+      globalThis.fetch = async () => new Response(JSON.stringify({ messageId: 'msg-1' }), { status: 201 })
+      const delivered = await h.request(`/email-templates/${template.id}/send`, { method: 'POST', json: { contactId: contact.id } })
+      assert.equal(delivered.status, 200)
+      assert.equal(delivered.body.sent, true)
+      assert.equal(spent(), before + 1, 'a delivered email keeps its unit')
+    } finally {
+      globalThis.fetch = realFetch
+      delete h.env.BREVO_API_KEY
+    }
+  })
+
   test('the other workspace sees none of this', async () => {
     h.actAs(other)
     assert.deepEqual((await h.request('/email-templates')).body.items, [])

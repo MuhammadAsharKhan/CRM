@@ -135,7 +135,10 @@ emailTemplates.post('/:id/send', async (c) => {
   // blocked by either.
   const platform = await platformStatus(db)
   if (platform.degraded) return serviceBusy(c, platform)
-  if (!(await claimDaily(db, workspaceId, 'emails', FREE_LIMITS.emailsPerDay))) {
+  // The claim's own timestamp goes to the refund below, so a send that fails after
+  // 00:00 UTC gives its unit back to the day it was taken from.
+  const claimedAt = Date.now()
+  if (!(await claimDaily(db, workspaceId, 'emails', FREE_LIMITS.emailsPerDay, claimedAt))) {
     return planLimit(c, {
       metric: 'emails',
       limit: FREE_LIMITS.emailsPerDay,
@@ -147,7 +150,8 @@ emailTemplates.post('/:id/send', async (c) => {
 
   const result = await sendEmail(c.env, { to: contact.email, subject: rendered.subject, text: rendered.text, html: rendered.html })
   // The allowance is for delivered mail; a provider failure gives the unit back.
-  if (!result.sent) await refundDaily(db, workspaceId, 'emails')
+  // Best-effort, so a D1 hiccup cannot turn the clean `sent: false` into a 500.
+  if (!result.sent) await refundDaily(db, workspaceId, 'emails', claimedAt).catch(() => undefined)
   if (result.sent) {
     await db
       .prepare(

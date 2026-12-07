@@ -101,20 +101,28 @@ files.post('/', async (c) => {
   const key = `${workspaceId}/${fileId}`
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
   const t = now()
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO files (id, workspace_id, key, name, size, mime, contact_id, deal_id, company_id, uploaded_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(fileId, workspaceId, key, storedName, file.size, mime, contactId, dealId, companyId, userId, t),
-    db
-      .prepare(
-        `INSERT INTO activities (id, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
-         VALUES (?, ?, 'file', ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(id(), workspaceId, `Attached ${storedName}`, contactId, dealId, companyId, userId, t),
-  ])
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO files (id, workspace_id, key, name, size, mime, contact_id, deal_id, company_id, uploaded_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(fileId, workspaceId, key, storedName, file.size, mime, contactId, dealId, companyId, userId, t),
+      db
+        .prepare(
+          `INSERT INTO activities (id, workspace_id, kind, body, contact_id, deal_id, company_id, actor_id, created_at)
+           VALUES (?, ?, 'file', ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id(), workspaceId, `Attached ${storedName}`, contactId, dealId, companyId, userId, t),
+    ])
+  } catch (error) {
+    // The row that would reach these bytes was never written, so the object must
+    // not stay: an orphan would take up the workspace's and the deployment's
+    // storage allowance for a file nobody can see or delete.
+    await bucket.delete(key).catch(() => undefined)
+    throw error
+  }
   await bumpUsage(db, workspaceId, { r2_bytes: file.size })
   await bumpR2Ops(db, workspaceId, 'r2_writes')
   const row = await db.prepare(`SELECT * FROM files WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL`).bind(workspaceId, fileId).first()
@@ -191,11 +199,19 @@ files.put('/avatar/:contactId', async (c) => {
   await bucket.put(key, file.stream(), { httpMetadata: { contentType: mime } })
   // Replacing writes one object and deletes another: two Class A operations.
   await bumpR2Ops(db, workspaceId, 'r2_writes', contact.avatar_key ? 2 : 1)
-  await db
-    .prepare(`UPDATE contacts SET avatar_key = ?, avatar_bytes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`)
-    .bind(key, file.size, now(), workspaceId, contactId)
-    .run()
-  if (contact.avatar_key) await bucket.delete(contact.avatar_key)
+  try {
+    await db
+      .prepare(`UPDATE contacts SET avatar_key = ?, avatar_bytes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`)
+      .bind(key, file.size, now(), workspaceId, contactId)
+      .run()
+  } catch (error) {
+    // No contact points at the new object, so it must not be charged to storage.
+    await bucket.delete(key).catch(() => undefined)
+    throw error
+  }
+  // The replacement is already saved; a failed cleanup of the old object must not
+  // turn that success into an error the caller would retry.
+  if (contact.avatar_key) await bucket.delete(contact.avatar_key).catch(() => undefined)
   return privateJson(c, { avatarKey: key })
 })
 

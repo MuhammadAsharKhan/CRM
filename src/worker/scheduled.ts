@@ -168,7 +168,8 @@ async function executeStep(
       outcome = 'draft kept: the workspace used its 100 emails for today'
     } else {
       const result = await sendEmail(env, { to: contact.email, subject: rendered.subject, html: rendered.html, text: rendered.text })
-      if (!result.sent) await refundDaily(db, enrollment.workspace_id, 'emails', at)
+      // Best-effort: a counter hiccup must not strand the whole cron run.
+      if (!result.sent) await refundDaily(db, enrollment.workspace_id, 'emails', at).catch(() => undefined)
       outcome = result.sent ? `sent via ${result.provider}` : `draft kept: ${result.reason}`
     }
   } else if (!contact.email) {

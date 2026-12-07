@@ -243,6 +243,39 @@ describe('free-plan limits', async () => {
     h.db.sqlite.prepare(`DELETE FROM workspaces WHERE id = 'ws-budget'`).run()
   })
 
+  test('an upload that fails to save its row leaves no bytes behind', async () => {
+    const contactId = (await h.request('/contacts', { method: 'POST', json: { firstName: 'Orphan', lastName: 'Check' } })).body.contact.id
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+
+    // The object is stored first, so the record write is the part that can fail.
+    const realDb = h.env.DB
+    const filesBefore = h.one(`SELECT COUNT(*) AS n FROM files WHERE workspace_id = ?`, workspaceId).n
+    const objectsBefore = h.bucket.objects.size
+    h.env.DB = new Proxy(realDb, {
+      get(target, prop) {
+        if (prop === 'batch') return async () => {
+          throw new Error('the write failed')
+        }
+        const value = Reflect.get(target, prop)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    let failed
+    try {
+      failed = await h.upload('/files', { bytes: png, name: 'orphan.png', type: 'image/png', fields: { contactId } })
+    } finally {
+      h.env.DB = realDb
+    }
+
+    assert.equal(failed.status, 500)
+    assert.equal(
+      h.one(`SELECT COUNT(*) AS n FROM files WHERE workspace_id = ?`, workspaceId).n,
+      filesBefore,
+      'no file row was written',
+    )
+    assert.equal(h.bucket.objects.size, objectsBefore, 'the stored object was removed, so it costs no storage')
+  })
+
   test('a second workspace has its own counters', async () => {
     const other = userFixture()
     h.actAs(other)
