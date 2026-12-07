@@ -47,7 +47,9 @@ describe('ai drafting', async () => {
     assert.equal(response.body.remaining, 49)
 
     assert.equal(calls.length, 1)
-    assert.match(calls[0].model, /llama/)
+    // Pinned to a model that is still in the catalog: the previous id
+    // (@cf/meta/llama-3.1-8b-instruct) was retired and answered 410/5028.
+    assert.equal(calls[0].model, '@cf/google/gemma-4-26b-a4b-it')
     const prompt = calls[0].input.messages.map((message) => message.content).join('\n')
     assert.match(prompt, /Alpha renewal/)
     assert.match(prompt, /Send the proposal/)
@@ -62,6 +64,23 @@ describe('ai drafting', async () => {
     const nextStep = await h.request('/ai/draft', { method: 'POST', json: { type: 'next_step', recordType: 'deal', recordId: deal.id } })
     assert.equal(nextStep.status, 200)
     assert.equal(nextStep.body.remaining, 47)
+  })
+
+  test('a reply in the OpenAI shape is accepted too', async () => {
+    h.env.AI = {
+      run: async () => ({ choices: [{ message: { role: 'assistant', content: '  Quick check-in on the renewal.  ' } }] }),
+    }
+    const response = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
+    assert.equal(response.status, 200)
+    assert.equal(response.body.text, 'Quick check-in on the renewal.', 'the newer reply shape is trimmed, not dropped')
+  })
+
+  test('a failing model answers 503 instead of inventing a draft', async () => {
+    h.env.AI = { run: async () => { throw new Error('410 5028: model deprecated') } }
+    const response = await h.request('/ai/draft', { method: 'POST', json: { type: 'followup', recordType: 'deal', recordId: deal.id } })
+    assert.equal(response.status, 503)
+    assert.equal(response.body.error, 'ai_unavailable')
+    assert.equal(response.body.text, undefined)
   })
 
   test('bad input and unknown records are refused before a call is spent', async () => {

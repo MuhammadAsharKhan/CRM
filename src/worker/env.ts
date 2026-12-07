@@ -6,11 +6,27 @@ import type { WorkspaceUser } from '../shared/types'
  * Workers AI, as much of it as this project uses. Declared structurally so the
  * code type-checks with or without the Workers AI type package installed.
  */
+/**
+ * Both shapes Workers AI returns for text generation: the classic `response`
+ * string and the OpenAI-style `choices[].message.content` used by the newer
+ * catalog models.
+ */
+export interface AiResult {
+  response?: string
+  choices?: { message?: { content?: string | null } }[]
+}
+
 export interface AiBinding {
   run(
     model: string,
-    input: { messages: { role: 'system' | 'user'; content: string }[]; max_tokens?: number },
-  ): Promise<{ response?: string }>
+    input: {
+      messages: { role: 'system' | 'user'; content: string }[]
+      /** The catalog replaced `max_tokens` with this key on newer models. */
+      max_completion_tokens?: number
+      /** Some catalog models reason before answering unless this is off. */
+      chat_template_kwargs?: { enable_thinking?: boolean }
+    },
+  ): Promise<AiResult>
 }
 
 export interface Env {

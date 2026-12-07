@@ -1,10 +1,11 @@
 import { Hono } from 'hono'
 
-import { AI_DAILY_CAP, buildDraftMessages, consumeAiCall, runAiDraft, type DraftActivity } from '../ai'
+import { AI_DAILY_CAP, AI_MODEL, buildDraftMessages, consumeAiCall, runAiDraft, type DraftActivity } from '../ai'
 import { privateJson } from '../auth'
 import type { AppContext } from '../env'
 import { fail, readJson } from '../http'
 import { bumpUsage, platformStatus, planLimit, serviceBusy } from '../limits'
+import { instanceId, log } from '../observability'
 import type { AiDraftType } from '../../shared/types'
 
 const TYPES: readonly AiDraftType[] = ['followup', 'summary', 'next_step']
@@ -98,7 +99,18 @@ ai.post('/draft', async (c) => {
     // Only a completed draft is billed, and the global kill switch reads this row.
     await bumpUsage(db, workspaceId, { ai_calls: 1 })
     return privateJson(c, { text, remaining: allowance.remaining })
-  } catch {
+  } catch (error) {
+    // The caller gets one stable 503: a retired model id, an exhausted Neuron
+    // allowance and a capacity blip are all "try later" to them. The reason goes
+    // to Workers Logs so the operator can tell those apart — the prompt and the
+    // record are never logged.
+    log('error', 'ai_draft_failed', {
+      requestId: c.get('requestId'),
+      instanceId: instanceId(c.env, c.req.url),
+      workspaceId,
+      model: AI_MODEL,
+      message: error instanceof Error ? error.message : String(error),
+    })
     return fail(c, 'ai_unavailable', 'The model could not answer just now. Try again in a moment.', 503)
   }
 })

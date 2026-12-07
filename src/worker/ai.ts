@@ -10,6 +10,17 @@ import { FREE_LIMITS, utcDay } from './limits'
 export const AI_DAILY_CAP = FREE_LIMITS.aiCallsPerDay
 
 /**
+ * The catalog model drafts are written with. Cloudflare retires Workers AI models
+ * on a published schedule: `@cf/meta/llama-3.1-8b-instruct` was deprecated on
+ * 2026-05-30 and has answered `410` / code `5028` since, which the catch-all in
+ * the route reported as a blank "model could not answer". Gemma 4's 4B-active
+ * mixture is the catalog's small/fast pick and fits the 10k Neurons/day free
+ * allocation at a 50-draft cap. Check it against
+ * https://developers.cloudflare.com/workers-ai/models/ before changing it.
+ */
+export const AI_MODEL = '@cf/google/gemma-4-26b-a4b-it'
+
+/**
  * Takes one call from the workspace's daily allowance. Returns null when the
  * cap is already spent; the UPDATE is guarded, so the count never exceeds it.
  */
@@ -74,11 +85,16 @@ export function buildDraftMessages(
 /** Runs the model and returns its text; throws when the binding fails. */
 export async function runAiDraft(env: Env, messages: { role: 'system' | 'user'; content: string }[]): Promise<string> {
   if (!env.AI) throw new Error('ai_unavailable')
-  const result = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+  const result = await env.AI.run(AI_MODEL, {
     messages,
-    max_tokens: 400,
+    max_completion_tokens: 400,
+    // A 120-word draft needs no chain of thought; leaving the model's default
+    // thinking on spends Neurons (and latency) on text the user never sees.
+    chat_template_kwargs: { enable_thinking: false },
   })
-  const text = typeof result?.response === 'string' ? result.response.trim() : ''
+  const legacy = typeof result?.response === 'string' ? result.response : ''
+  const choice = result?.choices?.[0]?.message?.content
+  const text = (legacy || (typeof choice === 'string' ? choice : '')).trim()
   if (!text) throw new Error('ai_empty')
   return text
 }
