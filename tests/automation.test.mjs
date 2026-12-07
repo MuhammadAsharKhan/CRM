@@ -274,6 +274,41 @@ describe('automation', async () => {
     }
   })
 
+  test('a cadence email that fails at the provider gives its daily unit back', async () => {
+    // The cron has its own sender, so it needs its own proof: a provider outage
+    // during a cadence step must not spend one of the workspace's 100 emails.
+    const spent = () =>
+      h.one(`SELECT count FROM usage_counters WHERE workspace_id = ? AND period = ? AND metric = 'emails'`, workspaceId, new Date().toISOString().slice(0, 10))
+        ?.count ?? 0
+    const sequence = (
+      await h.request('/sequences', { method: 'POST', json: { name: 'Provider outage', steps: [{ delayDays: 0, templateId: template.id }] } })
+    ).body.sequence
+    const enrolled = await h.request(`/sequences/${sequence.id}/enroll`, { method: 'POST', json: { contactIds: [contact.id] } })
+    assert.equal(enrolled.status, 201)
+    assert.equal(enrolled.body.enrolled, 1)
+
+    const before = spent()
+    const realFetch = globalThis.fetch
+    h.env.BREVO_API_KEY = 'test-key'
+    try {
+      globalThis.fetch = async () => new Response('nope', { status: 502 })
+      await h.cron(SEQUENCES_CRON)
+    } finally {
+      globalThis.fetch = realFetch
+      delete h.env.BREVO_API_KEY
+    }
+
+    const enrollment = h.one(
+      `SELECT current_step, status FROM sequence_enrollments WHERE workspace_id = ? AND sequence_id = ? AND contact_id = ?`,
+      workspaceId,
+      sequence.id,
+      contact.id,
+    )
+    assert.equal(enrollment.current_step, 1, 'the email step ran and claimed its unit')
+    assert.equal(enrollment.status, 'completed')
+    assert.equal(spent(), before, 'the cron sender gives the claimed unit back')
+  })
+
   test('the other workspace sees none of this', async () => {
     h.actAs(other)
     assert.deepEqual((await h.request('/email-templates')).body.items, [])
