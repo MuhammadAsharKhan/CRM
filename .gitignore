@@ -1,0 +1,23 @@
+!.DS_Store
+*.log
+*.dev.vars
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+# The production build's Firebase web config is public identifiers, not secrets;
+# it is committed so a clone, CI and the deploy build the same configured app.
+!.env.production
+.tmp
+.wrangler
+.wrangler.toml.bak
+backups
+dist
+node_modules
+coverage
+playwright-report
+test-results
+.idea
+.vscode
+.DS_Store

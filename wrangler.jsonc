@@ -1,0 +1,45 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "crm",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-09-29",
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  // Created once: `wrangler d1 create crm`, `wrangler r2 bucket create crm-files`,
+  // `wrangler kv namespace create PUBLIC_JWK_CACHE_KV`.
+  "d1_databases": [
+    // Replace the id with the one `wrangler d1 create crm` prints for your
+    // account. `npx wrangler d1 list` prints it again if you lose it. The binding
+    // name DB and the database name crm are what the code expects.
+    { "binding": "DB", "database_name": "crm", "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID" }
+  ],
+  // Optional: AI drafting degrades to a 503 (and a hidden button) without it.
+  "ai": { "binding": "AI" },
+  // Caches Google's public signing keys so an ID token is verified without a
+  // network round trip on every request.
+  "kv_namespaces": [
+    // Replace the id with the one `wrangler kv namespace create
+    // PUBLIC_JWK_CACHE_KV` prints. `npx wrangler kv namespace list` shows it too.
+    { "binding": "PUBLIC_JWK_CACHE_KV", "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID" }
+  ],
+  // File storage. Without the binding uploads answer 503 storage_missing and
+  // every other feature keeps working, so a deployment can run without R2.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "crm-files" }],
+  "vars": {
+    // The Firebase project every ID token must belong to (`npx firebase projects:list`).
+    "FIREBASE_PROJECT_ID": "hackathon-92d97",
+    // The only source of the platform operator role. Bootstrapping matches these
+    // addresses to existing users; no API can grant the role. See docs/PLATFORM.md.
+    // Put your own address here before deploying, or /platform has no operator.
+    "SUPERADMIN_EMAILS": "you@example.com"
+    // Optional: "PLATFORM_IP_ALLOWLIST": "203.0.113.0/24",
+    // Optional: "FIREBASE_REQUIRE_MFA": "true"
+  },
+  // Automation. `*/15` runs due cadence steps and drains webhook deliveries,
+  // `0 7` flags rotting deals and `0 3` re-seeds the public demo workspace.
+  "triggers": { "crons": ["*/15 * * * *", "0 7 * * *", "0 3 * * *"] },
+  "observability": { "enabled": true }
+}
