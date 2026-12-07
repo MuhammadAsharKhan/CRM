@@ -21,6 +21,12 @@ export const securityHeaders: MiddlewareHandler<AppContext> = async (c, next) =>
   // googleusercontent. Everything else stays first-party.
   const firebaseConnect = 'https://identitytoolkit.googleapis.com https://securetoken.googleapis.com'
   const emulator = dev ? ' http://127.0.0.1:9099 http://localhost:9099' : ''
+  // The SDK runs the popup handshake inside a hidden iframe served from the
+  // project's auth domain. Without that origin in `frame-src` the browser blocks
+  // the frame, the popup never receives its result, and every Google sign-in
+  // ends as `auth/popup-closed-by-user`. Derived from the same project id the
+  // Worker verifies tokens against, so the two can never drift apart.
+  const firebaseFrame = c.env.FIREBASE_PROJECT_ID ? `https://${c.env.FIREBASE_PROJECT_ID}.firebaseapp.com` : ''
   const embeddable = new URL(c.req.url).pathname.startsWith('/f/')
   const csp = [
     "default-src 'self'",
@@ -33,7 +39,7 @@ export const securityHeaders: MiddlewareHandler<AppContext> = async (c, next) =>
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-src https://accounts.google.com https://apis.google.com",
+    `frame-src https://accounts.google.com https://apis.google.com${firebaseFrame ? ` ${firebaseFrame}` : ''}`,
     // A public lead form is meant to be embedded on a customer's site; every
     // other page refuses framing outright.
     embeddable ? "frame-ancestors *" : "frame-ancestors 'none'",

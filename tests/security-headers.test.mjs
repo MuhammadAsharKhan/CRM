@@ -92,6 +92,21 @@ test('a public lead-form page is the only embeddable surface', async () => {
   assert.match(api.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/)
 })
 
+test('the CSP lets the project auth domain host the sign-in popup frame', async () => {
+  // `signInWithPopup` runs its handshake in a hidden iframe served from
+  // `<project>.firebaseapp.com`. If `frame-src` does not allow it the frame is
+  // blocked and the SDK reports the popup as closed by the user.
+  const { TEST_PROJECT_ID } = await import('./support/token.mjs')
+  const h = await createHarness()
+  const csp = (await h.request('/me', { token: null })).headers.get('content-security-policy') ?? ''
+  const frameSrc = /frame-src ([^;]+)/.exec(csp)?.[1] ?? ''
+  assert.ok(
+    frameSrc.includes(`https://${TEST_PROJECT_ID}.firebaseapp.com`),
+    `frame-src allows the auth domain (got: ${frameSrc})`,
+  )
+  assert.ok(frameSrc.includes('https://accounts.google.com'), 'frame-src still allows Google sign-in')
+})
+
 test('HSTS is sent whenever the request arrived over https', async () => {
   const h = await createHarness()
   const secure = await h.request('/me', { headers: { 'x-forwarded-proto': 'https' } })
